@@ -1,0 +1,12 @@
+[package]
+name = "dpi-sources"
+description = "Kernel data sources for the DPI Inspector: netlink transport, routes, policy rules and WireGuard state"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+# The only external dependency: thin bindings to the socket and netlink
+# syscalls. The netlink wire format above them is ours.
+libc = "0.2"
