@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 
 pub mod confidence;
+pub mod detectors;
 pub mod finding;
 mod error;
 pub mod model;
