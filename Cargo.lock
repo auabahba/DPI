@@ -7,12 +7,19 @@ name = "dpi-cli"
 version = "0.1.0"
 dependencies = [
  "dpi-core",
- "libc",
+ "dpi-sources",
 ]
 
 [[package]]
 name = "dpi-core"
 version = "0.1.0"
+
+[[package]]
+name = "dpi-sources"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "libc"
