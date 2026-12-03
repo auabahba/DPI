@@ -7,9 +7,9 @@
 //! are stable, while the *length* of the attribute varies by kernel version —
 //! which is why every read is bounded by the returned length rather than assumed.
 //!
-//! Decoding deliberately stops at `tcpi_bytes_retrans`: the tail of the struct has
-//! grown repeatedly (`tcpi_dsack_dups`, `tcpi_snd_wnd`, …) and guessing offsets
-//! there would be worse than not reporting those fields.
+//! Decoding deliberately stops at `tcpi_delivery_rate`: the tail of the struct
+//! has grown repeatedly (`tcpi_dsack_dups`, `tcpi_snd_wnd`, …) and guessing
+//! offsets there would be worse than not reporting those fields.
 
 /// Bytes needed for every required field, through `tcpi_total_retrans`.
 pub const MIN_LEN: usize = 104;
@@ -52,7 +52,8 @@ const O_DELIVERY_RATE: usize = 160;
 /// Fields marked optional are absent when the kernel's `tcp_info` is shorter than
 /// the offset requires; `None` means "this kernel does not report it", never zero.
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[allow(dead_code)] // decoded for the M1 detectors; the M0 table shows a subset
+#[allow(dead_code)] // kept complete so the offset tests pin the whole struct;
+// the table and the detectors read a subset
 pub struct TcpInfo {
     pub state: u8,
     pub ca_state: u8,
@@ -257,7 +258,7 @@ mod tests {
 
     #[test]
     fn extended_fields_appear_at_their_own_length() {
-        // 144 bytes covers segs_in but not notsent_bytes at 144.
+        // 144 bytes covers segs_out and segs_in but not notsent_bytes at 144.
         let info = decode(&buffer(144, 0, 0)).expect("partial struct decodes");
         assert_eq!(info.pacing_rate, Some(0));
         assert_eq!(info.segs_out, Some(0));
