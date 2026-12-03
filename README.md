@@ -16,7 +16,7 @@ is ever read**. Every source reads metadata the kernel already keeps.
 | TCP sockets and `tcp_info` | `NETLINK_SOCK_DIAG` | nothing for your own sockets; `CAP_NET_ADMIN` to see other users' sockets |
 | Route tables (IPv4 and IPv6) | `RTM_GETROUTE` over `NETLINK_ROUTE` | nothing |
 | Policy rules | `RTM_GETRULE` over `NETLINK_ROUTE` | nothing |
-| WireGuard device and peer state | generic netlink family `wireguard` | `CAP_NET_ADMIN` and the `wireguard` module loaded |
+| WireGuard device and peer state | generic netlink family `wireguard`: interfaces from a link dump, then one `GET_DEVICE` per name | `CAP_NET_ADMIN` (enumerating interfaces is unprivileged) |
 
 Not implemented yet: systemd-resolved statistics (D-Bus), a privileged agent,
 eBPF drop reasons, active probes and packet capture (the last two will be
@@ -34,6 +34,10 @@ opt-in per session).
   over D-Bus) is still missing, so `check` reports the source as unavailable.
 - `wg.handshake_stale` — a peer has sent bytes but received none and has no
   recent handshake, so the peer is not answering: `critical`, `likely`.
+
+`tcp.syn_blackhole` covers TCP only. WireGuard and OpenVPN are UDP, where
+"sent but nothing came back" needs the peer state above; a UDP rule for that
+arrives with the agent.
 
 Confidence is derived from the class of evidence, never chosen by a caller or
 by a model: direct observation is `confirmed`, a rule over observations is
