@@ -1,0 +1,18 @@
+[package]
+name = "dpi-cli"
+description = "Command line front-end for the DPI Inspector"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "dpi"
+path = "src/main.rs"
+
+[dependencies]
+dpi-core = { path = "../dpi-core" }
+# The only external dependency: thin bindings to the libc socket and
+# netlink syscalls. Everything above it (netlink wire format, tcp_info
+# decoding, rendering) is ours.
+libc = "0.2"
