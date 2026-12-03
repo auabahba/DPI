@@ -1,8 +1,11 @@
-//! Terminal rendering for the socket table.
+//! Terminal rendering for the socket, route, rule and finding views.
 
-use std::net::SocketAddr;
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 
-use dpi_core::Redactor;
+use dpi_core::{EvidenceRef, Finding, Redactor, Severity};
+use dpi_sources::route::RouteRow;
+use dpi_sources::rule::RuleRow;
 
 use crate::sockdiag::SocketRow;
 
@@ -29,22 +32,8 @@ pub fn state_name(state: u8) -> &'static str {
 }
 
 pub fn table(rows: &[SocketRow], redactor: Option<&Redactor>) -> String {
-    let cells: Vec<Vec<String>> = rows.iter().map(|row| row_cells(row, redactor)).collect();
-
-    let mut widths: Vec<usize> = HEADER.iter().map(|heading| heading.len()).collect();
-    for row in &cells {
-        for (index, cell) in row.iter().enumerate() {
-            widths[index] = widths[index].max(cell.chars().count());
-        }
-    }
-
-    let mut out = String::new();
-    let headings: Vec<String> = HEADER.iter().map(|heading| (*heading).to_string()).collect();
-    push_row(&mut out, &headings, &widths);
-    for row in &cells {
-        push_row(&mut out, row, &widths);
-    }
-    out
+    let cells = rows.iter().map(|row| row_cells(row, redactor)).collect();
+    grid(&HEADER, cells)
 }
 
 pub fn summary(rows: &[SocketRow]) -> String {
@@ -66,6 +55,128 @@ pub fn summary(rows: &[SocketRow]) -> String {
          {retransmitting} retransmitting · max rtt {:.1} ms",
         max_rtt as f64 / 1000.0
     )
+}
+
+pub fn routes(
+    rows: &[RouteRow],
+    redactor: Option<&Redactor>,
+    interfaces: &HashMap<u32, String>,
+) -> String {
+    let headings = [
+        "FAMILY",
+        "TABLE",
+        "TYPE",
+        "DESTINATION",
+        "GATEWAY",
+        "DEV",
+        "METRIC",
+        "PROTO",
+    ];
+    let cells = rows
+        .iter()
+        .map(|row| {
+            vec![
+                family_label(row.family).to_owned(),
+                row.table.to_string(),
+                route_type_name(row.kind).to_owned(),
+                format_prefix(row.destination.address(), row.destination.length(), redactor),
+                gateway(row, redactor),
+                interface_label(row.output_interface, interfaces),
+                row.metric.to_string(),
+                route_protocol_name(row.protocol),
+            ]
+        })
+        .collect();
+    grid(&headings, cells)
+}
+
+pub fn routes_summary(rows: &[RouteRow]) -> String {
+    let mut tables: Vec<u32> = rows.iter().map(|row| row.table).collect();
+    tables.sort_unstable();
+    tables.dedup();
+    let defaults = rows
+        .iter()
+        .filter(|row| row.destination.length() == 0)
+        .count();
+    format!(
+        "{} routes · {} tables · {} default routes",
+        rows.len(),
+        tables.len(),
+        defaults
+    )
+}
+
+pub fn rules(rows: &[RuleRow], redactor: Option<&Redactor>) -> String {
+    let headings = [
+        "FAMILY", "PRIORITY", "TABLE", "SRC", "DST", "IIF", "OIF", "FWMARK", "ACTION",
+    ];
+    let cells = rows
+        .iter()
+        .map(|row| {
+            vec![
+                family_label(row.family).to_owned(),
+                row.priority.to_string(),
+                row.table.to_string(),
+                row.source
+                    .map(|prefix| format_prefix(prefix.address(), prefix.length(), redactor))
+                    .unwrap_or_else(|| "all".to_owned()),
+                row.destination
+                    .map(|prefix| format_prefix(prefix.address(), prefix.length(), redactor))
+                    .unwrap_or_else(|| "all".to_owned()),
+                name_or_dash(&row.input_interface),
+                name_or_dash(&row.output_interface),
+                if row.fwmark == 0 {
+                    "-".to_owned()
+                } else {
+                    format!("0x{:x}/0x{:x}", row.fwmark, row.fwmask)
+                },
+                rule_action_name(row.action).to_owned(),
+            ]
+        })
+        .collect();
+    grid(&headings, cells)
+}
+
+pub fn rules_summary(rows: &[RuleRow]) -> String {
+    let inverted = rows.iter().filter(|row| row.invert).count();
+    format!("{} policy rules · {} with `not`", rows.len(), inverted)
+}
+
+pub fn findings(findings: &[Finding]) -> String {
+    let critical = findings
+        .iter()
+        .filter(|finding| finding.severity() == Severity::Critical)
+        .count();
+    let warning = findings
+        .iter()
+        .filter(|finding| finding.severity() == Severity::Warning)
+        .count();
+
+    if findings.is_empty() {
+        return "findings · none\n".to_owned();
+    }
+
+    let mut out = format!("findings · {critical} critical · {warning} warning\n");
+    for finding in findings {
+        out.push_str(&format!("  {finding}\n"));
+        let evidence: Vec<String> = finding.evidence().iter().map(evidence_summary).collect();
+        out.push_str(&format!("    evidence: {}\n", evidence.join(" · ")));
+    }
+    out
+}
+
+fn evidence_summary(evidence: &EvidenceRef) -> String {
+    match evidence {
+        EvidenceRef::Series { series, start, end } => {
+            format!("series {series} {}..{}", seconds(*start), seconds(*end))
+        }
+        EvidenceRef::Reading { key, value, .. } => format!("reading {key}={value}"),
+        EvidenceRef::KernelEvent { kind, value, .. } => format!("kernel_event {kind}={value}"),
+    }
+}
+
+fn seconds(at: dpi_core::Timestamp) -> String {
+    format!("{:.1}s", at.micros() as f64 / 1_000_000.0)
 }
 
 fn row_cells(row: &SocketRow, redactor: Option<&Redactor>) -> Vec<String> {
@@ -91,15 +202,127 @@ fn row_cells(row: &SocketRow, redactor: Option<&Redactor>) -> Vec<String> {
 }
 
 fn format_address(address: SocketAddr, redactor: Option<&Redactor>) -> String {
-    let host = match redactor {
-        Some(redactor) => redactor.ip(address.ip()),
-        None => address.ip().to_string(),
-    };
+    let host = redacted_ip(address.ip(), redactor);
     if address.is_ipv6() {
         format!("[{host}]:{}", address.port())
     } else {
         format!("{host}:{}", address.port())
     }
+}
+
+fn format_prefix(address: IpAddr, length: u8, redactor: Option<&Redactor>) -> String {
+    format!("{}/{}", redacted_ip(address, redactor), length)
+}
+
+fn redacted_ip(address: IpAddr, redactor: Option<&Redactor>) -> String {
+    match redactor {
+        Some(redactor) => redactor.ip(address),
+        None => address.to_string(),
+    }
+}
+
+fn gateway(row: &RouteRow, redactor: Option<&Redactor>) -> String {
+    if row.multipath > 0 {
+        return format!("multipath({})", row.multipath);
+    }
+    match row.gateway {
+        Some(gateway) => redacted_ip(gateway, redactor),
+        None => "-".to_owned(),
+    }
+}
+
+fn interface_label(index: u32, interfaces: &HashMap<u32, String>) -> String {
+    interfaces
+        .get(&index)
+        .cloned()
+        .unwrap_or_else(|| index.to_string())
+}
+
+fn name_or_dash(name: &str) -> String {
+    if name.is_empty() {
+        "-".to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
+fn family_label(family: u8) -> &'static str {
+    match family {
+        2 => "ipv4",
+        10 => "ipv6",
+        _ => "?",
+    }
+}
+
+fn route_type_name(kind: u8) -> &'static str {
+    match kind {
+        1 => "unicast",
+        2 => "local",
+        3 => "broadcast",
+        4 => "anycast",
+        5 => "multicast",
+        6 => "blackhole",
+        7 => "unreachable",
+        8 => "prohibit",
+        9 => "throw",
+        _ => "other",
+    }
+}
+
+fn route_protocol_name(protocol: u8) -> String {
+    match protocol {
+        2 => "kernel".to_owned(),
+        3 => "boot".to_owned(),
+        4 => "static".to_owned(),
+        8 => "redirect".to_owned(),
+        9 => "ra".to_owned(),
+        11 => "zebra".to_owned(),
+        16 => "dhcp".to_owned(),
+        42 => "babel".to_owned(),
+        186 => "bgp".to_owned(),
+        187 => "isis".to_owned(),
+        188 => "ospf".to_owned(),
+        189 => "rip".to_owned(),
+        192 => "eigrp".to_owned(),
+        other => other.to_string(),
+    }
+}
+
+fn rule_action_name(action: u8) -> &'static str {
+    match action {
+        1 => "lookup",
+        2 => "goto",
+        3 => "nop",
+        6 => "blackhole",
+        7 => "unreachable",
+        8 => "prohibit",
+        _ => "other",
+    }
+}
+
+fn grid(headings: &[&str], rows: Vec<Vec<String>>) -> String {
+    let mut widths: Vec<usize> = headings
+        .iter()
+        .map(|heading| heading.chars().count())
+        .collect();
+    for row in &rows {
+        for (index, cell) in row.iter().enumerate() {
+            if index < widths.len() {
+                widths[index] = widths[index].max(cell.chars().count());
+            }
+        }
+    }
+
+    let mut out = String::new();
+    let heading_cells: Vec<String> = headings
+        .iter()
+        .map(|heading| (*heading).to_owned())
+        .collect();
+    push_row(&mut out, &heading_cells, &widths);
+    for row in &rows {
+        push_row(&mut out, row, &widths);
+    }
+    out
 }
 
 fn push_row(out: &mut String, cells: &[String], widths: &[usize]) {
@@ -108,7 +331,8 @@ fn push_row(out: &mut String, cells: &[String], widths: &[usize]) {
             out.push_str("  ");
         }
         out.push_str(cell);
-        let padding = widths[index].saturating_sub(cell.chars().count());
+        let width = widths.get(index).copied().unwrap_or(0);
+        let padding = width.saturating_sub(cell.chars().count());
         for _ in 0..padding {
             out.push(' ');
         }
@@ -162,8 +386,6 @@ mod tests {
         assert!(lines[1].contains("1.1.1.1:443"));
         assert!(lines[1].contains(" - "));
         assert_eq!(lines[1].len(), lines[2].len());
-        // Every column starts at the same offset in the header and in the rows.
-        // The header alone may be shorter because trailing padding is trimmed.
         assert_eq!(lines[0].find("REMOTE"), lines[1].find("1.1.1.1:443"));
         assert_eq!(lines[0].find("STATE"), Some(0));
     }

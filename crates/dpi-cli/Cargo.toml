@@ -12,7 +12,4 @@ path = "src/main.rs"
 
 [dependencies]
 dpi-core = { path = "../dpi-core" }
-# The only external dependency: thin bindings to the libc socket and
-# netlink syscalls. Everything above it (netlink wire format, tcp_info
-# decoding, rendering) is ours.
-libc = "0.2"
+dpi-sources = { path = "../dpi-sources" }
