@@ -1,0 +1,11 @@
+[package]
+name = "dpi-core"
+description = "Pure domain model, confidence rules and redaction for the DPI Inspector"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# Deliberately empty: the core model must stay free of IO, async runtimes and
+# third-party dependencies so every diagnostic rule is a pure function.
+[dependencies]
