@@ -5,9 +5,12 @@
 //! field at all — [`Hypothesis`] is always
 //! [`Confidence::Speculative`]. Confirmation belongs to detectors over
 //! observations, so nothing here can promote a guess, and a citation the pack
-//! does not contain is rejected and shown rather than repaired. An exact
-//! duplicate of an earlier line is collapsed and counted: repetition is a
-//! property of the model, not new evidence, but the count keeps it visible.
+//! does not contain is rejected and shown rather than repaired. A next check
+//! gets its own line ([`CHECK_PREFIX`]), so the sentence does not have to
+//! carry it, and it is attached to the hypothesis above it rather than
+//! becoming a claim of its own. An exact duplicate of an earlier line is
+//! collapsed and counted: repetition is a property of the model, not new
+//! evidence, but the count keeps it visible.
 
 use std::fmt;
 
@@ -17,11 +20,18 @@ use crate::evidence::{normalise, EvidenceId, EvidencePack};
 /// The prefix the prompt asks for; prose around it is ignored.
 pub const PREFIX: &str = "HYPOTHESIS:";
 
+/// The prefix of the line that carries a hypothesis' next check.
+pub const CHECK_PREFIX: &str = "CHECK:";
+
 /// Most hypotheses one reply may contribute.
 pub const MAX_HYPOTHESES: usize = 8;
 
 /// Longest hypothesis sentence, the same budget a finding summary has.
 pub const MAX_TEXT_CHARS: usize = 240;
+
+/// Longest next check: a single command, rejected rather than truncated when
+/// it is longer, because half a command cannot be run.
+pub const MAX_CHECK_CHARS: usize = 200;
 
 /// Most evidence ids one hypothesis may cite.
 pub const MAX_CITATIONS: usize = 8;
@@ -36,6 +46,7 @@ const MARKER: &str = "[evidence:";
 pub struct Hypothesis {
     text: String,
     evidence: Vec<EvidenceId>,
+    check: Option<String>,
 }
 
 impl Hypothesis {
@@ -51,6 +62,19 @@ impl Hypothesis {
 
     pub fn evidence(&self) -> &[EvidenceId] {
         &self.evidence
+    }
+
+    /// The one command the model offered as the next check, if it offered
+    /// one. It is a suggestion for a human, never something `dpi` runs.
+    pub fn check(&self) -> Option<&str> {
+        self.check.as_deref()
+    }
+
+    /// Whether two lines make the same claim. The check is deliberately not
+    /// part of the identity: a repeated sentence is a repeated claim even
+    /// when the model adds a different command under it.
+    fn same_claim(&self, other: &Self) -> bool {
+        self.text == other.text && self.evidence == other.evidence
     }
 }
 
@@ -70,6 +94,10 @@ pub enum RejectionReason {
     UnknownEvidence(String),
     TooManyCitations,
     TooManyHypotheses,
+    EmptyCheck,
+    CheckTooLong,
+    CheckWithoutHypothesis,
+    CheckAlreadyGiven,
 }
 
 impl fmt::Display for RejectionReason {
@@ -85,6 +113,16 @@ impl fmt::Display for RejectionReason {
             }
             RejectionReason::TooManyCitations => formatter.write_str("more than 8 citations"),
             RejectionReason::TooManyHypotheses => formatter.write_str("more than 8 hypotheses"),
+            RejectionReason::EmptyCheck => formatter.write_str("empty CHECK line"),
+            RejectionReason::CheckTooLong => {
+                write!(formatter, "CHECK longer than {MAX_CHECK_CHARS} characters")
+            }
+            RejectionReason::CheckWithoutHypothesis => {
+                formatter.write_str("CHECK line without an accepted hypothesis above it")
+            }
+            RejectionReason::CheckAlreadyGiven => {
+                formatter.write_str("second CHECK line for the same hypothesis")
+            }
         }
     }
 }
@@ -146,51 +184,96 @@ impl Reply {
             line: normalise(line, MAX_REJECTION_CHARS),
         });
     }
+
+    /// Attaches a `CHECK:` line to the hypothesis it follows, or refuses it.
+    /// A check is refused whole rather than shortened: half a command cannot
+    /// be run.
+    fn attach_check(&mut self, target: Option<usize>, rest: &str) {
+        let Some(index) = target else {
+            self.reject(RejectionReason::CheckWithoutHypothesis, rest);
+            return;
+        };
+        if rest.is_empty() {
+            self.reject(RejectionReason::EmptyCheck, rest);
+        } else if rest.chars().count() > MAX_CHECK_CHARS {
+            self.reject(RejectionReason::CheckTooLong, rest);
+        } else if self.hypotheses[index].check.is_some() {
+            self.reject(RejectionReason::CheckAlreadyGiven, rest);
+        } else {
+            self.hypotheses[index].check = Some(normalise(rest, MAX_CHECK_CHARS));
+        }
+    }
 }
 
 /// Parses a model reply against the pack it was given.
 ///
-/// Lines without the [`PREFIX`] are prose and are ignored; a prefixed line
-/// that is malformed, cites unknown evidence or arrives after the budget is
-/// recorded as a rejection instead of being dropped silently.
+/// Lines without [`PREFIX`] or [`CHECK_PREFIX`] are prose and are ignored; a
+/// prefixed line that is malformed, cites unknown evidence or arrives after
+/// the budget is recorded as a rejection instead of being dropped silently.
+/// A check never stands alone: it belongs to the hypothesis above it, and is
+/// refused when that line was not accepted.
 pub fn parse_reply(reply: &str, pack: &EvidencePack) -> Reply {
     let mut parsed = Reply::default();
+    // The hypothesis a following CHECK line belongs to. Reset whenever the
+    // line above was refused, collapsed or over budget, so a check can never
+    // attach itself to a claim the pack did not accept.
+    let mut last_accepted: Option<usize> = None;
     for raw in reply.lines() {
         let line = raw.trim();
+        if let Some(rest) = line.strip_prefix(CHECK_PREFIX) {
+            parsed.attach_check(last_accepted, rest.trim());
+            continue;
+        }
         let Some(rest) = line.strip_prefix(PREFIX) else {
             continue;
         };
         let rest = rest.trim();
         let Some((text, cited)) = split_evidence(rest) else {
             parsed.reject(RejectionReason::MissingEvidence, rest);
+            last_accepted = None;
             continue;
         };
         let text = normalise(text, MAX_TEXT_CHARS);
         if text.is_empty() {
             parsed.reject(RejectionReason::MissingText, rest);
+            last_accepted = None;
             continue;
         }
         let evidence = match citations(cited, pack) {
             Ok(evidence) => evidence,
             Err(reason) => {
                 parsed.reject(reason, rest);
+                last_accepted = None;
                 continue;
             }
         };
-        let hypothesis = Hypothesis { text, evidence };
+        let hypothesis = Hypothesis {
+            text,
+            evidence,
+            check: None,
+        };
         // A model that repeats a sentence word for word adds nothing a human
         // can use, so the repeat is collapsed into the line it copies and
         // counted rather than printed twice. A duplicate does not spend the
-        // hypothesis budget: it contributes no new claim.
-        if parsed.hypotheses.contains(&hypothesis) {
+        // hypothesis budget: it contributes no new claim, and a CHECK line
+        // under it is refused with it rather than merged into the earlier
+        // hypothesis.
+        if parsed
+            .hypotheses
+            .iter()
+            .any(|seen| seen.same_claim(&hypothesis))
+        {
             parsed.duplicates += 1;
+            last_accepted = None;
             continue;
         }
         if parsed.hypotheses.len() >= MAX_HYPOTHESES {
             parsed.reject(RejectionReason::TooManyHypotheses, rest);
+            last_accepted = None;
             continue;
         }
         parsed.hypotheses.push(hypothesis);
+        last_accepted = Some(parsed.hypotheses.len() - 1);
     }
     parsed
 }
@@ -382,6 +465,86 @@ mod tests {
             "the [evidence] marker appears twice"
         );
         assert_eq!(reply.hypotheses()[0].evidence().len(), 1);
+    }
+
+    #[test]
+    fn a_check_line_attaches_to_the_hypothesis_above_it() {
+        let reply = parse(
+            "HYPOTHESIS: the SYN is filtered [evidence: E1]\n\
+             CHECK: ss -tn state syn-sent\n\
+             HYPOTHESIS: the peer is silent [evidence: E2]",
+        );
+        assert_eq!(reply.hypotheses().len(), 2);
+        assert_eq!(reply.hypotheses()[0].check(), Some("ss -tn state syn-sent"));
+        assert_eq!(reply.hypotheses()[1].check(), None);
+        assert!(reply.rejections().is_empty());
+    }
+
+    #[test]
+    fn a_check_without_an_accepted_hypothesis_is_rejected() {
+        for text in [
+            "CHECK: ip neigh show",
+            "HYPOTHESIS: invented [evidence: E9]\nCHECK: ip neigh show",
+            "HYPOTHESIS: the SYN is filtered [evidence: E1]\n\
+             HYPOTHESIS: the SYN is filtered [evidence: E1]\nCHECK: ip neigh show",
+        ] {
+            let reply = parse(text);
+            assert!(
+                reply.hypotheses().iter().all(|hypothesis| hypothesis.check().is_none()),
+                "unexpected check in {text:?}"
+            );
+            assert!(
+                reply
+                    .rejections()
+                    .iter()
+                    .any(|rejection| rejection
+                        .to_string()
+                        .starts_with("CHECK line without an accepted hypothesis")),
+                "expected a refused CHECK in {text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_second_check_for_one_hypothesis_is_rejected() {
+        let reply = parse(
+            "HYPOTHESIS: the SYN is filtered [evidence: E1]\n\
+             CHECK: ip neigh show\nCHECK: ss -tn",
+        );
+        assert_eq!(reply.hypotheses()[0].check(), Some("ip neigh show"));
+        assert_eq!(reply.rejections().len(), 1);
+        assert!(reply.rejections()[0]
+            .to_string()
+            .starts_with("second CHECK line for the same hypothesis"));
+    }
+
+    #[test]
+    fn an_empty_or_oversized_check_is_refused_whole() {
+        let empty = parse("HYPOTHESIS: x [evidence: E1]\nCHECK:   ");
+        assert_eq!(empty.hypotheses()[0].check(), None);
+        assert!(empty.rejections()[0]
+            .to_string()
+            .starts_with("empty CHECK line"));
+
+        let long = parse(&format!(
+            "HYPOTHESIS: x [evidence: E1]\nCHECK: {}",
+            "x".repeat(MAX_CHECK_CHARS + 1)
+        ));
+        assert_eq!(long.hypotheses()[0].check(), None);
+        assert!(long.rejections()[0]
+            .to_string()
+            .starts_with("CHECK longer than"));
+    }
+
+    #[test]
+    fn a_repeated_claim_takes_its_check_with_it() {
+        let reply = parse(
+            "HYPOTHESIS: the SYN is filtered [evidence: E1]\nCHECK: ip neigh show\n\
+             HYPOTHESIS: the SYN is filtered [evidence: E1]\nCHECK: ss -tn",
+        );
+        assert_eq!(reply.hypotheses().len(), 1);
+        assert_eq!(reply.duplicates(), 1);
+        assert_eq!(reply.hypotheses()[0].check(), Some("ip neigh show"));
     }
 
     #[test]

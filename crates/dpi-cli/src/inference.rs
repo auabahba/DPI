@@ -41,7 +41,7 @@ pub fn prompt(pack: &EvidencePack) -> String {
         "You are a local network diagnostic assistant. The evidence pack below comes from one Linux machine and is redacted: names are salted tokens (d:...), addresses keep only their network prefix, and ports appear as roles such as vpn:wireguard. Query names, payloads and secrets are not included.\n\n",
     );
     prompt.push_str(
-        "Write at most 8 lines, each citing at most three evidence ids. Every line must begin with the word HYPOTHESIS and a colon, then one sentence you write yourself about what is likely failing, and end with a bracketed citation list written exactly as [evidence: E1]. The citation list is the last thing on the line: nothing follows the closing bracket, not even a period, and no other reference such as [E1] appears in the sentence.\n\nName a value from the line you cite (a count, a state, a port role), say what that value implies for the connection, and name one next check a human can run. Use a value only from the line you cite: never borrow a state from another line. Do not hedge with \"might\", \"could\" or \"possibly\", do not describe the pack in general terms, and do not invent a value that is not in the pack.\n\nDo not copy the wording of these instructions and do not write angle brackets or placeholders: a line that only restates the format is useless. Cite only evidence ids that appear below, and only the ones that support the sentence. Everything you write is a speculation for a human to verify; it is never a confirmed finding.\n\nEvidence pack:\n",
+        "Write at most 8 lines, each citing at most three evidence ids. Every line must begin with the word HYPOTHESIS and a colon, then one sentence you write yourself about what is likely failing, and end with a bracketed citation list written exactly as [evidence: E1]. The citation list is the last thing on the line: nothing follows the closing bracket, not even a period, and no other reference such as [E1] appears in the sentence. On the line below each hypothesis, write the word CHECK and a colon and one command a human can run next.\n\nName a value from the line you cite (a count, a state, a port role) and say what that value implies for the connection. Use a value only from the line you cite: never borrow a state from another line. Do not hedge with \"might\", \"could\" or \"possibly\", do not describe the pack in general terms, and do not invent a value that is not in the pack.\n\nDo not copy the wording of these instructions and do not write angle brackets or placeholders: a line that only restates the format is useless. Cite only evidence ids that appear below, and only the ones that support the sentence. Everything you write is a speculation for a human to verify; it is never a confirmed finding.\n\nEvidence pack:\n",
     );
     for entry in pack.entries() {
         prompt.push_str(&format!("{}: {}\n", entry.id(), entry.text()));
@@ -154,7 +154,9 @@ mod tests {
     fn the_prompt_asks_for_specific_sentences_not_hedges() {
         let prompt = prompt(&pack());
         assert!(prompt.contains("Name a value from the line you cite"));
-        assert!(prompt.contains("next check"));
+        assert!(prompt.contains("On the line below each hypothesis"));
+        assert!(prompt.contains("the word CHECK and a colon"));
+        assert!(prompt.contains("one command a human can run next"));
         assert!(prompt.contains("never borrow a state from another line"));
         assert!(prompt.contains("at most three evidence ids"));
         assert!(prompt.contains("end with a bracketed citation list"));
