@@ -66,17 +66,23 @@ exec unshare -rn bash -euo pipefail -c '
   contains "$rules" "lookup" "the default policy rules are readable"
 
   echo
-  echo "scenario 1: every packet leaving the host side is dropped"
+  echo "scenario 1: every SYN leaving the host side is dropped before the peer"
+  # 10.42.0.2 is a local address (assigned to dpi-net), so a connect there
+  # goes over loopback and tc never sees the SYN. A pinned neighbour makes
+  # the SYN really leave through dpi-host, where netem drops it.
   tc qdisc add dev dpi-host root netem loss 100%
-  ( exec 3<>/dev/tcp/10.42.0.2/51820 ) 2>/dev/null &
+  ip neigh replace 10.42.0.99 dev dpi-host lladdr 02:00:00:00:00:03 nud permanent
+  ( exec 3<>/dev/tcp/10.42.0.99/51820 ) 2>/dev/null &
   connecting=$!
-  sleep 13
-  checked=$("$bin" check)
+  sleep 18
+  checked=$("$bin" check --show-evidence)
   echo "$checked"
-  contains "$checked" "tcp.syn_blackhole" "a black-holed SYN is reported as tcp.syn_blackhole"
+  contains "$checked" "tcp.syn_blackhole" "a SYN dropped on the netem path is reported as tcp.syn_blackhole"
+  contains "$checked" "retrans=" "the SYN was retransmitted after it left the host"
   contains "$checked" "likely" "the finding is labelled likely, not confirmed"
   kill "$connecting" 2>/dev/null || true
   wait "$connecting" 2>/dev/null || true
+  ip neigh del 10.42.0.99 dev dpi-host 2>/dev/null || true
   tc qdisc del dev dpi-host root
 
   echo
@@ -109,7 +115,7 @@ exec unshare -rn bash -euo pipefail -c '
     contains "$checked" "findings · none" "a clean run over the agent reports no findings"
     [ "$agent_status" -eq 0 ] && pass "the agent exits after its single client" || fail "the agent exits after its single client"
   else
-    fail "$agent_bin is missing; run cargo build first"
+    fail "agent_bin is missing; run cargo build first"
   fi
 
   echo
