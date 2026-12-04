@@ -41,7 +41,7 @@ pub fn prompt(pack: &EvidencePack) -> String {
         "You are a local network diagnostic assistant. The evidence pack below comes from one Linux machine and is redacted: names are salted tokens (d:...), addresses keep only their network prefix, and ports appear as roles such as vpn:wireguard. Query names, payloads and secrets are not included.\n\n",
     );
     prompt.push_str(
-        "Answer with at most 8 lines, each exactly:\nHYPOTHESIS: <one sentence about what is likely failing> [evidence: E1, E2]\n\nCite only evidence ids that appear below, and only the ones that support the sentence. Everything you write is a speculation for a human to verify; it is never a confirmed finding.\n\nEvidence pack:\n",
+        "Write at most 8 lines. Every line must begin with the word HYPOTHESIS and a colon, then one sentence you write yourself about what is likely failing, then a bracketed citation list such as [evidence: E1].\n\nDo not copy the wording of these instructions and do not write angle brackets or placeholders: a line that only restates the format is useless. Cite only evidence ids that appear below, and only the ones that support the sentence. Everything you write is a speculation for a human to verify; it is never a confirmed finding.\n\nEvidence pack:\n",
     );
     for entry in pack.entries() {
         prompt.push_str(&format!("{}: {}\n", entry.id(), entry.text()));
@@ -144,10 +144,20 @@ mod tests {
     #[test]
     fn the_prompt_carries_the_pack_and_the_format() {
         let prompt = prompt(&pack());
-        assert!(prompt.contains("HYPOTHESIS:"));
+        assert!(prompt.contains("HYPOTHESIS"));
         assert!(prompt.contains("E1: tcp SYN_SENT"));
         assert!(prompt.contains("E2: udp vpn:wireguard@203.0.113.0"));
         assert!(prompt.contains("never a confirmed finding"));
+    }
+
+    #[test]
+    fn the_prompt_has_no_copyable_placeholder_line() {
+        let prompt = prompt(&pack());
+        // A small model echoes an example line. There must be no example
+        // HYPOTHESIS line and no angle-bracket placeholder to copy.
+        assert!(!prompt.contains("HYPOTHESIS:"));
+        assert!(!prompt.contains('<'));
+        assert!(!prompt.contains('>'));
     }
 
     #[test]
