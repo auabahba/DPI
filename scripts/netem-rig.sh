@@ -113,6 +113,32 @@ exec unshare -rn bash -euo pipefail -c '
   fi
 
   echo
+  echo "scenario 4: a VPN UDP peer whose next hop never resolved"
+  ip addr add 10.43.0.1/24 dev dpi-host
+  ip neigh replace 10.43.0.99 dev dpi-host lladdr 02:00:00:00:00:01 nud failed
+  ( exec 3<>/dev/udp/10.43.0.99/51820; sleep 10 ) 2>/dev/null &
+  udp_pid=$!
+  sleep 1
+  checked=$("$bin" check)
+  echo "$checked"
+  contains "$checked" "udp.neighbour_unresolved:vpn:wireguard@10.43.0.0" "a failed neighbour entry is reported for a VPN UDP peer"
+  contains "$checked" "udp        ok" "the UDP source is listed"
+  kill "$udp_pid" 2>/dev/null || true
+  wait "$udp_pid" 2>/dev/null || true
+  ip neigh del 10.43.0.99 dev dpi-host 2>/dev/null || true
+  ip addr del 10.43.0.1/24 dev dpi-host 2>/dev/null || true
+
+  echo
+  echo "scenario 5: the local model over the evidence pack"
+  checked=$("$bin" check --show-evidence --model-cmd "cat >/dev/null; printf \"HYPOTHESIS: the path filters SYNs [evidence: E1]\\nHYPOTHESIS: invented [evidence: E99]\\n\"")
+  echo "$checked"
+  contains "$checked" "evidence pack" "the redacted pack is printed"
+  contains "$checked" "E1:" "the pack is numbered for citations"
+  contains "$checked" "inferred · 1 hypothesis" "the model hypothesis stays apart from the findings"
+  contains "$checked" "speculative" "the model sentence is labelled speculative, never confirmed"
+  contains "$checked" "unknown evidence id \"E99\"" "a citation outside the pack is rejected"
+
+  echo
   echo "rig: $passed passed, $failed failed"
   [ "$failed" -eq 0 ]
 ' rig "$bin" "$agent_bin"

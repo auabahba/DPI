@@ -17,6 +17,7 @@ interfaces already keep.
 | TCP sockets and `tcp_info` | `NETLINK_SOCK_DIAG` | nothing for your own sockets; `CAP_NET_ADMIN` to see other users' sockets |
 | Route tables (IPv4 and IPv6) | `RTM_GETROUTE` over `NETLINK_ROUTE` | nothing |
 | Policy rules | `RTM_GETRULE` over `NETLINK_ROUTE` | nothing |
+| Neighbours (ARP/NDP) | `RTM_GETNEIGH` over `NETLINK_ROUTE` | nothing |
 | WireGuard device and peer state | generic netlink family `wireguard`: interfaces from a link dump, then one `GET_DEVICE` per name | `CAP_NET_ADMIN` (through `dpi-agent`) |
 | systemd-resolved query results | Varlink `io.systemd.Resolve.Monitor`: `DumpStatistics` and `SubscribeQueryResults` | `dpi-agent`, with polkit clearance |
 
@@ -68,6 +69,11 @@ For containers and tests the agent can create it itself:
 - `tcp.syn_blackhole` — a socket is stuck in `SYN_SENT` after repeated SYN
   retransmissions while a unicast route exists. The SYN leaves the machine, so
   the likely drop is on the path: `critical`, `likely`.
+- `udp.neighbour_unresolved` — a VPN-role UDP socket whose next hop has an
+  ARP/NDP entry in `incomplete` or `failed`. UDP has no acknowledgements, so
+  this is the local half of "sent but nothing came back": the kernel drops
+  every datagram for that next hop before it reaches the link. `critical`,
+  `likely`.
 - `dns.servfail_rate` — the `SERVFAIL` ratio crosses a threshold in a window.
   The window is measured from resolved's `SubscribeQueryResults` stream through
   the agent: only the outcome and the rcode are counted, and the query names
@@ -75,9 +81,10 @@ For containers and tests the agent can create it itself:
 - `wg.handshake_stale` — a peer has sent bytes but received none and has no
   recent handshake, so the peer is not answering: `critical`, `likely`.
 
-`tcp.syn_blackhole` covers TCP only. WireGuard and OpenVPN are UDP, where
-"sent but nothing came back" needs the peer state above; a UDP rule for that
-is still planned.
+`tcp.syn_blackhole` covers TCP only. WireGuard and OpenVPN are UDP, where a
+sent datagram earns no acknowledgement: `udp.neighbour_unresolved` covers the
+local half (the next hop never resolved) and `wg.handshake_stale` covers the
+tunnel half from the peer's counters.
 
 `--dns-window SECS` sets the resolved window (default 2); `--dns-window 0`
 skips it. `dpi check` without the agent reports `dns` as unavailable rather
@@ -87,6 +94,38 @@ Confidence is derived from the class of evidence, never chosen by a caller or
 by a model: direct observation is `confirmed`, a rule over observations is
 `likely`, weak support is `speculative`. Every finding carries its own evidence
 references, so each sentence can be traced back to the numbers behind it.
+
+## Inference
+
+`dpi check` can also ask a **local** model about the observations, as one
+more input for a human — never as a replacement for a finding. The model is a
+command you supply (`--model-cmd`), so the runtime (llama.cpp, a local server
+wrapper, a script) is yours; `dpi` itself contains no network code and never
+contacts an API.
+
+The model sees exactly one thing: the **evidence pack**, printed by
+`--show-evidence`. It is built from the kernel observations after
+`dpi_core::Redactor`: salted domain tokens (`d:`…), addresses shortened to
+`/24` and `/64`, ports replaced by roles (`vpn:wireguard`), and it holds no
+query names or payloads. Each line gets a stable id (`E1`, `E2`, …), the pack
+is deduplicated and bounded, and the first line summarises the sources, so a
+pack is never empty.
+
+The reply is parsed strictly. A line must be
+
+    HYPOTHESIS: <one sentence> [evidence: E1, E3]
+
+Every cited id must exist in the pack the model was shown; a citation outside
+it is rejected and printed, not repaired. `Hypothesis` has no confidence field
+that could make it anything but `speculative`, so a model's sentence can never
+become a `Finding`: confirmed findings still come only from detectors over
+evidence. `--model-timeout SECS` bounds the run (default 60) and the whole
+process group is killed when it fires.
+
+```sh
+cargo run -- check --show-evidence
+cargo run -- check --model-cmd 'llama-cli -m model.gguf --no-display-prompt'
+```
 
 ## Build
 
@@ -107,6 +146,8 @@ cargo run -- routes     # IPv4 and IPv6 route tables
 cargo run -- rules      # policy routing rules
 cargo run -- check      # run the detectors over the available sources
 cargo run -- check --dns-window 5   # longer resolved window, through the agent
+cargo run -- check --show-evidence  # print the redacted pack a model sees
+cargo run -- check --model-cmd 'local-model'   # hypotheses, kept apart (see Inference)
 ```
 
 `--redact` (on `sockets`, `routes` and `rules`) masks addresses to `/24`
@@ -123,7 +164,10 @@ veth pair, black-holes SYNs with `tc netem`, and verifies that
 `tcp.syn_blackhole` fires on the impaired path and stays quiet on a clean one.
 It then starts `dpi-agent` on a private socket and verifies that `dpi check`
 talks to it, reports the WireGuard view, and reports a missing resolved socket
-as unavailable. It needs `unshare`, `ip` and `tc` (iproute2), touches no host
+as unavailable. It also gives a VPN UDP peer a failed neighbour entry and
+checks `udp.neighbour_unresolved`, and runs `dpi check --model-cmd` with a
+tiny fake model to check that the inferred section stays separate from the
+findings. It needs `unshare`, `ip` and `tc` (iproute2), touches no host
 configuration, and leaves nothing behind (the namespace disappears with the
 process).
 
@@ -153,9 +197,10 @@ it.
 ## Privacy
 
 Diagnostic data stays on the machine that produced it. There is no network code
-in this repository, no cloud API and no telemetry: the agent is a unix socket.
-When the AI layer arrives it will run a local model against an evidence pack
-that has already been through `dpi_core::Redactor` (salted domain tokens,
-`/24` and `/64` address prefixes, endpoint roles such as `vpn:wireguard`).
-Resolved's monitor also reports query names and answer records; this tool keeps
-only the outcome and the rcode, and drops the rest while decoding.
+in this repository, no cloud API and no telemetry: the agent is a unix socket,
+and the only model is the local command you pass to `--model-cmd`. That model
+reads the evidence pack, which has already been through
+`dpi_core::Redactor` (salted domain tokens, `/24` and `/64` address prefixes,
+endpoint roles such as `vpn:wireguard`). Resolved's monitor also reports query
+names and answer records; this tool keeps only the outcome and the rcode, and
+drops the rest while decoding.

@@ -5,10 +5,10 @@
 //! ratio over a window is what turns a single unlucky name into a resolver or
 //! path problem.
 //!
-//! The collector is still missing: systemd-resolved publishes these counters
-//! over D-Bus, which is planned for the agent milestone. The rule is complete
-//! and tested against explicit counters so the collector only has to fill them
-//! in.
+//! The counters come from systemd-resolved through `dpi-agent`
+//! (`SubscribeQueryResults`, decoded in `dpi-sources::resolved`); the rule
+//! stays a pure function of them, so it is tested against explicit counters
+//! rather than against a resolver.
 
 use crate::confidence::{Confidence, EvidenceClass};
 use crate::finding::{EvidenceRef, Finding};
