@@ -97,10 +97,10 @@ references, so each sentence can be traced back to the numbers behind it.
 
 `--json` prints the same run as one document (`schema: dpi.check/1`) instead
 of the text report: the findings, the pack their citations refer to, and the
-model's hypotheses, the count of exact duplicates it collapsed, and its
-rejections. Timestamps, capabilities and the source table are left out, so two
-runs are compared by diffing the document and what differs is the diagnosis
-rather than the clock.
+model's hypotheses (each with its next check, or `null`), the count of exact
+duplicates it collapsed, and its rejections. Timestamps, capabilities and the
+source table are left out, so two runs are compared by diffing the document
+and what differs is the diagnosis rather than the clock.
 
 ## Inference
 
@@ -123,12 +123,23 @@ The reply is parsed strictly. A line must be
     HYPOTHESIS: <one sentence> [evidence: E1, E3]
 
 Every cited id must exist in the pack the model was shown; a citation outside
-it is rejected and printed, not repaired. An exact duplicate of an earlier
-line — same sentence, same citations — is collapsed into it and counted
-instead of printed twice: `duplicates` in `--json`, and a `collapsed:` line in
-the text report. `Hypothesis` has no confidence field that could make it
-anything but `speculative`, so a model's sentence can never become a
-`Finding`: confirmed findings still come only from detectors over evidence.
+it is rejected and printed, not repaired. A next check gets its own line
+directly below its hypothesis, so the sentence never has to carry it:
+
+    CHECK: <one command a human could run next>
+
+A check cites nothing and belongs to the accepted hypothesis above it. It is
+refused as a whole — never shortened or repaired — when that line was
+rejected, when the hypothesis already has one, or when it is empty or longer
+than 200 characters. It is printed as `check:` under its hypothesis, and as
+that hypothesis' `check` field in `--json` (`null` when there is none). An
+exact duplicate of an earlier line — same sentence, same citations — is
+collapsed into it and counted instead of printed twice: `duplicates` in
+`--json`, and a `collapsed:` line in the text report. A CHECK line under a
+collapsed repeat is refused with it, not merged into the earlier hypothesis.
+`Hypothesis` has no confidence field that could make it anything but
+`speculative`, so a model's sentence can never become a `Finding`: confirmed
+findings still come only from detectors over evidence.
 `--model-timeout SECS` bounds the run (default 60) and the whole process group
 is killed when it fires.
 
