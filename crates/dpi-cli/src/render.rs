@@ -352,6 +352,9 @@ pub fn hypotheses(reply: &hypothesis::Reply) -> String {
             }
         }
     }
+    if let Some(detail) = reply.checks_failed() {
+        out.push_str(&format!("  checks unavailable: {detail}\n"));
+    }
     if reply.duplicates() > 0 {
         let noun = if reply.duplicates() == 1 {
             "line"

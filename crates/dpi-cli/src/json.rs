@@ -130,12 +130,18 @@ fn inference_section(outcome: &Inference) -> Json {
                     ])
                 })
                 .collect();
-            Json::Object(vec![
+            let mut fields = vec![
                 ("state", Json::String("ok".to_owned())),
                 ("hypotheses", Json::Array(hypotheses)),
                 ("duplicates", Json::Number(reply.duplicates())),
                 ("rejected", Json::Array(rejected)),
-            ])
+            ];
+            // Present only when the second call failed, so "no checks" and
+            // "the check call did not answer" stay distinguishable.
+            if let Some(detail) = reply.checks_failed() {
+                fields.push(("checks_unavailable", Json::String(detail.to_owned())));
+            }
+            Json::Object(fields)
         }
     }
 }
