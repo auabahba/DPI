@@ -3,6 +3,8 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 
+use dpi_core::evidence::EvidencePack;
+use dpi_core::hypothesis;
 use dpi_core::{EvidenceRef, Finding, Redactor, Severity};
 use dpi_sources::route::RouteRow;
 use dpi_sources::rule::RuleRow;
@@ -231,7 +233,7 @@ fn gateway(row: &RouteRow, redactor: Option<&Redactor>) -> String {
     }
 }
 
-fn interface_label(index: u32, interfaces: &HashMap<u32, String>) -> String {
+pub fn interface_label(index: u32, interfaces: &HashMap<u32, String>) -> String {
     interfaces
         .get(&index)
         .cloned()
@@ -286,6 +288,70 @@ fn route_protocol_name(protocol: u8) -> String {
         192 => "eigrp".to_owned(),
         other => other.to_string(),
     }
+}
+
+/// The state flags of a neighbour entry, most severe first.
+pub fn neighbour_state_name(state: u16) -> &'static str {
+    if state & 0x01 != 0 {
+        "incomplete"
+    } else if state & 0x20 != 0 {
+        "failed"
+    } else if state & 0x02 != 0 {
+        "reachable"
+    } else if state & 0x04 != 0 {
+        "stale"
+    } else if state & 0x08 != 0 {
+        "delay"
+    } else if state & 0x10 != 0 {
+        "probe"
+    } else if state & 0x40 != 0 {
+        "noarp"
+    } else if state & 0x80 != 0 {
+        "permanent"
+    } else {
+        "none"
+    }
+}
+
+/// The redacted pack exactly as the local model receives it.
+pub fn evidence(pack: &EvidencePack) -> String {
+    let mut out = format!(
+        "evidence pack · {} entries · what the local model sees\n",
+        pack.len()
+    );
+    for entry in pack.entries() {
+        out.push_str(&format!("  {entry}\n"));
+    }
+    out
+}
+
+/// Model hypotheses, kept visibly apart from the rule findings.
+pub fn hypotheses(reply: &hypothesis::Reply) -> String {
+    let mut out = String::new();
+    if reply.hypotheses().is_empty() {
+        out.push_str("inferred · the local model returned no usable hypothesis\n");
+    } else {
+        let noun = if reply.hypotheses().len() == 1 {
+            "hypothesis"
+        } else {
+            "hypotheses"
+        };
+        out.push_str(&format!(
+            "inferred · {} {noun} from the local model · speculative, not findings\n",
+            reply.hypotheses().len()
+        ));
+        for (index, hypothesis) in reply.hypotheses().iter().enumerate() {
+            out.push_str(&format!(
+                "  H{} [{}] {hypothesis}\n",
+                index + 1,
+                hypothesis.confidence()
+            ));
+        }
+    }
+    for rejection in reply.rejections() {
+        out.push_str(&format!("  rejected: {rejection}\n"));
+    }
+    out
 }
 
 fn rule_action_name(action: u8) -> &'static str {
@@ -410,5 +476,38 @@ mod tests {
         let rendered = summary(&rows);
         assert!(rendered.starts_with("3 TCP sockets · 2 established · 1 listening"));
         assert!(rendered.contains("0 retransmitting"));
+    }
+
+    #[test]
+    fn neighbour_states_prefer_the_unresolved_flags() {
+        assert_eq!(neighbour_state_name(0x01), "incomplete");
+        assert_eq!(neighbour_state_name(0x20), "failed");
+        assert_eq!(neighbour_state_name(0x02), "reachable");
+        assert_eq!(neighbour_state_name(0x40), "noarp");
+        assert_eq!(neighbour_state_name(0x80), "permanent");
+        assert_eq!(neighbour_state_name(0x81), "incomplete");
+        assert_eq!(neighbour_state_name(0), "none");
+    }
+
+    #[test]
+    fn the_pack_is_rendered_with_its_ids() {
+        let pack = EvidencePack::new(vec!["a".to_owned(), "b".to_owned()]);
+        let rendered = evidence(&pack);
+        assert!(rendered.starts_with("evidence pack · 2 entries"));
+        assert!(rendered.contains("  E1: a\n"));
+        assert!(rendered.contains("  E2: b\n"));
+    }
+
+    #[test]
+    fn hypotheses_are_rendered_apart_and_marked_speculative() {
+        let pack = EvidencePack::new(vec!["a".to_owned()]);
+        let reply = hypothesis::parse_reply(
+            "HYPOTHESIS: the path filters SYNs [evidence: E1]\nHYPOTHESIS: invented [evidence: E9]",
+            &pack,
+        );
+        let rendered = hypotheses(&reply);
+        assert!(rendered.starts_with("inferred · 1 hypothesis from the local model"));
+        assert!(rendered.contains("H1 [speculative] the path filters SYNs [E1]"));
+        assert!(rendered.contains("rejected: unknown evidence id \"E9\""));
     }
 }
