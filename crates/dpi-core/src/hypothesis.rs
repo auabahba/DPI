@@ -236,7 +236,10 @@ mod tests {
         assert_eq!(hypothesis.text(), "the SYN is filtered");
         assert_eq!(hypothesis.evidence().len(), 1);
         assert_eq!(hypothesis.evidence()[0].to_string(), "E1");
-        assert_eq!(hypothesis.to_string(), "the SYN is filtered [E1]");
+        assert_eq!(
+            hypothesis.to_string(),
+            "the SYN is filtered [E1]"
+        );
         assert!(reply.rejections().is_empty());
     }
 
@@ -329,10 +332,7 @@ mod tests {
 
     #[test]
     fn text_is_collapsed_and_shortened() {
-        let reply = parse(&format!(
-            "HYPOTHESIS:   spaced\tout {} [evidence: E1]",
-            "x".repeat(400)
-        ));
+        let reply = parse(&format!("HYPOTHESIS:   spaced\tout {} [evidence: E1]", "x".repeat(400)));
         let text = reply.hypotheses()[0].text();
         assert!(text.starts_with("spaced out"));
         assert_eq!(text.chars().count(), MAX_TEXT_CHARS);

@@ -1,8 +1,8 @@
 //! The local model, as a command the user runs.
 //!
 //! `dpi` itself contains no network code: it starts the command you pass to
-//! `--model-cmd`, writes the prompt to its stdin and reads the reply from
-//! its stdout. The runtime (llama.cpp, a local server wrapper, a script) is yours
+//! `--model-cmd`, writes the prompt to its stdin and reads the reply from its
+//! stdout. The runtime (llama.cpp, a local server wrapper, a script) is yours
 //! and stays on this machine; the model reads the redacted evidence pack and
 //! nothing else, and everything it answers is a hypothesis.
 //!
