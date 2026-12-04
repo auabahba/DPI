@@ -5,7 +5,9 @@
 //! field at all — [`Hypothesis`] is always
 //! [`Confidence::Speculative`]. Confirmation belongs to detectors over
 //! observations, so nothing here can promote a guess, and a citation the pack
-//! does not contain is rejected and shown rather than repaired.
+//! does not contain is rejected and shown rather than repaired. An exact
+//! duplicate of an earlier line is collapsed and counted: repetition is a
+//! property of the model, not new evidence, but the count keeps it visible.
 
 use std::fmt;
 
@@ -110,10 +112,12 @@ impl fmt::Display for Rejection {
     }
 }
 
-/// A parsed model reply: the hypotheses it earned and the lines it lost.
+/// A parsed model reply: the hypotheses it earned, the exact duplicates it
+/// collapsed, and the lines it lost.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Reply {
     hypotheses: Vec<Hypothesis>,
+    duplicates: usize,
     rejections: Vec<Rejection>,
 }
 
@@ -124,6 +128,12 @@ impl Reply {
 
     pub fn rejections(&self) -> &[Rejection] {
         &self.rejections
+    }
+
+    /// Lines that repeated an earlier hypothesis word for word, citations
+    /// included, and were collapsed into it.
+    pub fn duplicates(&self) -> usize {
+        self.duplicates
     }
 
     pub fn is_empty(&self) -> bool {
@@ -167,11 +177,20 @@ pub fn parse_reply(reply: &str, pack: &EvidencePack) -> Reply {
                 continue;
             }
         };
+        let hypothesis = Hypothesis { text, evidence };
+        // A model that repeats a sentence word for word adds nothing a human
+        // can use, so the repeat is collapsed into the line it copies and
+        // counted rather than printed twice. A duplicate does not spend the
+        // hypothesis budget: it contributes no new claim.
+        if parsed.hypotheses.contains(&hypothesis) {
+            parsed.duplicates += 1;
+            continue;
+        }
         if parsed.hypotheses.len() >= MAX_HYPOTHESES {
             parsed.reject(RejectionReason::TooManyHypotheses, rest);
             continue;
         }
-        parsed.hypotheses.push(Hypothesis { text, evidence });
+        parsed.hypotheses.push(hypothesis);
     }
     parsed
 }
@@ -230,6 +249,7 @@ mod tests {
     #[test]
     fn a_valid_reply_becomes_a_speculative_hypothesis() {
         let reply = parse("HYPOTHESIS: the SYN is filtered [evidence: E1]");
+        assert_eq!(reply.duplicates(), 0);
         assert_eq!(reply.hypotheses().len(), 1);
         let hypothesis = &reply.hypotheses()[0];
         assert_eq!(hypothesis.confidence(), Confidence::Speculative);
@@ -288,10 +308,44 @@ mod tests {
     }
 
     #[test]
+    fn exact_duplicates_are_collapsed_and_counted() {
+        let reply = parse(
+            "HYPOTHESIS: the SYN is filtered [evidence: E1]\n\
+             HYPOTHESIS: the SYN is filtered [evidence: E1]\n\
+             HYPOTHESIS: the SYN is filtered [evidence: E1]",
+        );
+        assert_eq!(reply.hypotheses().len(), 1);
+        assert_eq!(reply.duplicates(), 2);
+        assert!(reply.rejections().is_empty());
+    }
+
+    #[test]
+    fn the_same_sentence_with_different_citations_is_kept() {
+        let reply = parse(
+            "HYPOTHESIS: the path drops it [evidence: E1]\n\
+             HYPOTHESIS: the path drops it [evidence: E2]",
+        );
+        assert_eq!(reply.hypotheses().len(), 2);
+        assert_eq!(reply.duplicates(), 0);
+    }
+
+    #[test]
+    fn duplicates_do_not_spend_the_hypothesis_budget() {
+        let mut reply = String::new();
+        for _ in 0..MAX_HYPOTHESES + 3 {
+            reply.push_str("HYPOTHESIS: the same line [evidence: E1]\n");
+        }
+        let parsed = parse(&reply);
+        assert_eq!(parsed.hypotheses().len(), 1);
+        assert_eq!(parsed.duplicates(), MAX_HYPOTHESES + 2);
+        assert!(parsed.rejections().is_empty());
+    }
+
+    #[test]
     fn the_hypothesis_budget_is_enforced() {
         let mut reply = String::new();
-        for _ in 0..MAX_HYPOTHESES + 1 {
-            reply.push_str("HYPOTHESIS: x [evidence: E1]\n");
+        for index in 0..MAX_HYPOTHESES + 1 {
+            reply.push_str(&format!("HYPOTHESIS: x {index} [evidence: E1]\n"));
         }
         let parsed = parse(&reply);
         assert_eq!(parsed.hypotheses().len(), MAX_HYPOTHESES);

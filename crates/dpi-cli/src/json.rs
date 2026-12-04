@@ -77,20 +77,22 @@ fn finding(finding: &Finding) -> Json {
     ])
 }
 
-/// The inference section: hypotheses and rejections keep the same shape in
-/// every state, so a diff never has to special-case a missing run.
+/// The inference section: hypotheses, duplicates and rejections keep the same
+/// shape in every state, so a diff never has to special-case a missing run.
 fn inference_section(outcome: &Inference) -> Json {
     let empty = || Json::Array(Vec::new());
     match outcome {
         Inference::NotRun => Json::Object(vec![
             ("state", Json::String("not_run".to_owned())),
             ("hypotheses", empty()),
+            ("duplicates", Json::Number(0)),
             ("rejected", empty()),
         ]),
         Inference::Unavailable(detail) => Json::Object(vec![
             ("state", Json::String("unavailable".to_owned())),
             ("detail", Json::String(detail.clone())),
             ("hypotheses", empty()),
+            ("duplicates", Json::Number(0)),
             ("rejected", empty()),
         ]),
         Inference::Ok(reply) => {
@@ -126,6 +128,7 @@ fn inference_section(outcome: &Inference) -> Json {
             Json::Object(vec![
                 ("state", Json::String("ok".to_owned())),
                 ("hypotheses", Json::Array(hypotheses)),
+                ("duplicates", Json::Number(reply.duplicates())),
                 ("rejected", Json::Array(rejected)),
             ])
         }
@@ -135,6 +138,7 @@ fn inference_section(outcome: &Inference) -> Json {
 /// A minimal JSON value, indented so two runs can be compared line by line.
 enum Json {
     String(String),
+    Number(usize),
     Array(Vec<Json>),
     Object(Vec<(&'static str, Json)>),
 }
@@ -143,6 +147,7 @@ impl Json {
     fn render(&self, indent: usize) -> String {
         match self {
             Json::String(value) => quote(value),
+            Json::Number(value) => value.to_string(),
             Json::Array(items) if items.is_empty() => "[]".to_owned(),
             Json::Array(items) => {
                 let lines: Vec<String> = items
@@ -233,6 +238,7 @@ mod tests {
         assert!(rendered.contains("\"findings\": []"));
         assert!(rendered.contains("\"state\": \"not_run\""));
         assert!(rendered.contains("\"hypotheses\": []"));
+        assert!(rendered.contains("\"duplicates\": 0"));
         assert!(rendered.ends_with("}\n"));
     }
 
@@ -253,8 +259,21 @@ mod tests {
         assert!(compact.contains("\"confidence\": \"likely\""));
         assert!(compact.contains("\"text\": \"the hop is dead\""));
         assert!(compact.contains("\"evidence\": [ \"E1\" ]"));
+        assert!(compact.contains("\"duplicates\": 0"));
         assert!(compact.contains("reading neighbour.state=0"));
         assert!(compact.contains("\"reason\": \"unknown evidence id \\\"E9\\\""));
+    }
+
+    #[test]
+    fn collapsed_duplicates_are_counted_in_the_section() {
+        let reply = parse_reply(
+            "HYPOTHESIS: the hop is dead [evidence: E1]\n\
+             HYPOTHESIS: the hop is dead [evidence: E1]",
+            &pack(),
+        );
+        let rendered = report(&[], &pack(), &Inference::Ok(reply));
+        assert_eq!(rendered.matches("the hop is dead").count(), 1);
+        assert!(rendered.contains("\"duplicates\": 1"));
     }
 
     #[test]
