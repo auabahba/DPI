@@ -6,8 +6,9 @@
 //! [`Confidence::Speculative`]. Confirmation belongs to detectors over
 //! observations, so nothing here can promote a guess, and a citation the pack
 //! does not contain is rejected and shown rather than repaired. A next check
-//! gets its own line ([`CHECK_PREFIX`]), so the sentence does not have to
-//! carry it, and it is attached to the hypothesis above it rather than
+//! is asked for in a second call ([`parse_checks`]), one `CHECK H<n>:` line per
+//! accepted hypothesis, so the sentence never has to carry it; a `CHECK:` line
+//! in the first reply is still attached to the hypothesis above it rather than
 //! becoming a claim of its own. An exact duplicate of an earlier line is
 //! collapsed and counted: repetition is a property of the model, not new
 //! evidence, but the count keeps it visible.
@@ -98,6 +99,8 @@ pub enum RejectionReason {
     CheckTooLong,
     CheckWithoutHypothesis,
     CheckAlreadyGiven,
+    MalformedCheckIndex(String),
+    UnknownCheckIndex(String),
 }
 
 impl fmt::Display for RejectionReason {
@@ -122,6 +125,12 @@ impl fmt::Display for RejectionReason {
             }
             RejectionReason::CheckAlreadyGiven => {
                 formatter.write_str("second CHECK line for the same hypothesis")
+            }
+            RejectionReason::MalformedCheckIndex(label) => {
+                write!(formatter, "malformed CHECK label {label:?} (expected H1, H2, ...)")
+            }
+            RejectionReason::UnknownCheckIndex(label) => {
+                write!(formatter, "CHECK for an unknown hypothesis {label:?}")
             }
         }
     }
@@ -157,6 +166,7 @@ pub struct Reply {
     hypotheses: Vec<Hypothesis>,
     duplicates: usize,
     rejections: Vec<Rejection>,
+    checks_failed: Option<String>,
 }
 
 impl Reply {
@@ -176,6 +186,27 @@ impl Reply {
 
     pub fn is_empty(&self) -> bool {
         self.hypotheses.is_empty() && self.rejections.is_empty()
+    }
+
+    /// The second call did not answer, so the hypotheses have no checks. It is
+    /// reported rather than left looking like "the model offered none".
+    pub fn checks_failed(&self) -> Option<&str> {
+        self.checks_failed.as_deref()
+    }
+
+    pub fn set_checks_failed(&mut self, detail: String) {
+        self.checks_failed = Some(detail);
+    }
+
+    /// Attaches the answer to the check prompt. A hypothesis that already
+    /// carries a check from the first reply keeps it.
+    pub fn attach_checks(&mut self, checks: Checks) {
+        for (hypothesis, check) in self.hypotheses.iter_mut().zip(checks.checks) {
+            if check.is_some() {
+                hypothesis.check = check;
+            }
+        }
+        self.rejections.extend(checks.rejections);
     }
 
     fn reject(&mut self, reason: RejectionReason, line: &str) {
@@ -274,6 +305,66 @@ pub fn parse_reply(reply: &str, pack: &EvidencePack) -> Reply {
         }
         parsed.hypotheses.push(hypothesis);
         last_accepted = Some(parsed.hypotheses.len() - 1);
+    }
+    parsed
+}
+
+/// The reply to the second call: one `CHECK H<n>:` line per hypothesis.
+pub struct Checks {
+    checks: Vec<Option<String>>,
+    rejections: Vec<Rejection>,
+}
+
+impl Checks {
+    fn reject(&mut self, reason: RejectionReason, line: &str) {
+        self.rejections.push(Rejection {
+            reason,
+            line: normalise(line, MAX_REJECTION_CHARS),
+        });
+    }
+}
+
+/// Parses the answer to the check prompt: `CHECK H1: ss -tn`, matched to the
+/// hypothesis number rather than to position, so a model that skips one still
+/// lands the others. Unknown, repeated, empty and oversized checks are refused
+/// and echoed; a hypothesis with no line simply has no check.
+pub fn parse_checks(reply: &str, hypotheses: usize) -> Checks {
+    let mut parsed = Checks {
+        checks: vec![None; hypotheses],
+        rejections: Vec::new(),
+    };
+    for raw in reply.lines() {
+        let line = raw.trim();
+        let Some(rest) = line.strip_prefix("CHECK ") else {
+            continue;
+        };
+        let Some((label, command)) = rest.split_once(':') else {
+            parsed.reject(RejectionReason::MalformedCheckIndex(rest.to_owned()), rest);
+            continue;
+        };
+        let label = label.trim();
+        let number = label
+            .strip_prefix('H')
+            .and_then(|digits| digits.parse::<usize>().ok());
+        let Some(number) = number else {
+            parsed.reject(RejectionReason::MalformedCheckIndex(label.to_owned()), rest);
+            continue;
+        };
+        if !(1..=hypotheses).contains(&number) {
+            parsed.reject(RejectionReason::UnknownCheckIndex(label.to_owned()), rest);
+            continue;
+        }
+        let index = number - 1;
+        let command = command.trim();
+        if command.is_empty() {
+            parsed.reject(RejectionReason::EmptyCheck, rest);
+        } else if command.chars().count() > MAX_CHECK_CHARS {
+            parsed.reject(RejectionReason::CheckTooLong, rest);
+        } else if parsed.checks[index].is_some() {
+            parsed.reject(RejectionReason::CheckAlreadyGiven, rest);
+        } else {
+            parsed.checks[index] = Some(normalise(command, MAX_CHECK_CHARS));
+        }
     }
     parsed
 }
@@ -545,6 +636,47 @@ mod tests {
         assert_eq!(reply.hypotheses().len(), 1);
         assert_eq!(reply.duplicates(), 1);
         assert_eq!(reply.hypotheses()[0].check(), Some("ip neigh show"));
+    }
+
+    #[test]
+    fn the_check_reply_is_matched_by_number_and_refused_when_impossible() {
+        let parsed = parse_checks(
+            "CHECK H2: ip neigh show\n\
+             CHECK H4: wg show\n\
+             CHECK H2: ss -tn\n\
+             CHECK X: ip route\n\
+             CHECK H1:\n\
+             CHECK H3: probe",
+            3,
+        );
+        assert_eq!(parsed.checks[1].as_deref(), Some("ip neigh show"));
+        assert_eq!(parsed.checks[2].as_deref(), Some("probe"));
+        assert_eq!(parsed.checks[0], None);
+        let reasons: Vec<String> = parsed
+            .rejections
+            .iter()
+            .map(|rejection| rejection.reason().to_string())
+            .collect();
+        assert!(reasons
+            .iter()
+            .any(|reason| reason.starts_with("CHECK for an unknown hypothesis \"H4\"")));
+        assert!(reasons
+            .iter()
+            .any(|reason| reason.starts_with("second CHECK line")));
+        assert!(reasons
+            .iter()
+            .any(|reason| reason.starts_with("malformed CHECK label \"X\"")));
+        assert!(reasons.iter().any(|reason| reason.starts_with("empty CHECK line")));
+
+        let long = parse_checks(
+            &format!("CHECK H1: {}", "x".repeat(MAX_CHECK_CHARS + 1)),
+            1,
+        );
+        assert_eq!(long.checks[0], None);
+        assert!(long.rejections[0]
+            .reason()
+            .to_string()
+            .starts_with("CHECK longer than"));
     }
 
     #[test]
