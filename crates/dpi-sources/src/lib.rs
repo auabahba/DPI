@@ -15,6 +15,7 @@
 pub mod caps;
 pub mod json;
 pub mod link;
+pub mod neighbour;
 pub mod netlink;
 pub mod resolved;
 pub mod route;
