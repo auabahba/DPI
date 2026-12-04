@@ -3,9 +3,17 @@
 version = 3
 
 [[package]]
+name = "dpi-agent"
+version = "0.1.0"
+dependencies = [
+ "dpi-sources",
+]
+
+[[package]]
 name = "dpi-cli"
 version = "0.1.0"
 dependencies = [
+ "dpi-agent",
  "dpi-core",
  "dpi-sources",
 ]

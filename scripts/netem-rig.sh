@@ -3,8 +3,12 @@
 #
 # Creates a throwaway user + network namespace with a veth pair, black-holes
 # SYNs with `tc netem`, and checks that `tcp.syn_blackhole` fires on the
-# impaired path and stays quiet on a clean one. Nothing outside the namespace
-# is touched: no root, no host interfaces, no host routes.
+# impaired path and stays quiet on a clean one. A third scenario starts
+# `dpi-agent` on a private socket and checks that `dpi check` talks to it and
+# reports a missing systemd-resolved instead of inventing a window.
+#
+# Nothing outside the namespace is touched: no root, no host interfaces, no
+# host routes.
 #
 #   bash scripts/netem-rig.sh
 #
@@ -13,15 +17,18 @@ set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 bin=${DPI_BIN:-$root/target/debug/dpi}
+agent_bin=${DPI_AGENT_BIN:-$root/target/debug/dpi-agent}
 
 if [ ! -x "$bin" ]; then
   echo "rig: $bin is missing; run 'cargo build' first (or set DPI_BIN)" >&2
   exit 1
 fi
 bin=$(cd "$(dirname "$bin")" && pwd)/$(basename "$bin")
+agent_bin=$(cd "$(dirname "$agent_bin")" && pwd)/$(basename "$agent_bin")
 
 exec unshare -rn bash -euo pipefail -c '
   bin=$1
+  agent_bin=$2
   passed=0
   failed=0
 
@@ -82,6 +89,30 @@ exec unshare -rn bash -euo pipefail -c '
   contains "$checked" "findings · none" "a clean run reports no findings"
 
   echo
+  echo "scenario 3: check over the agent socket"
+  if [ -x "$agent_bin" ]; then
+    sock=/tmp/dpi-rig-agent-$$.sock
+    "$agent_bin" --socket "$sock" --resolved-socket /tmp/dpi-rig-no-resolved --once &
+    agent_pid=$!
+    for _ in $(seq 1 50); do
+      [ -S "$sock" ] && break
+      sleep 0.1
+    done
+    checked=$("$bin" check --agent "$sock" --dns-window 1)
+    echo "$checked"
+    wait "$agent_pid"
+    agent_status=$?
+    rm -f "$sock"
+    contains "$checked" "agent $sock" "check talks to the agent over its socket"
+    contains "$checked" "wireguard  ok" "the agent reports the WireGuard view"
+    contains "$checked" "dns        unavailable" "a missing resolved socket is reported, not invented"
+    contains "$checked" "findings · none" "a clean run over the agent reports no findings"
+    [ "$agent_status" -eq 0 ] && pass "the agent exits after its single client" || fail "the agent exits after its single client"
+  else
+    fail "$agent_bin is missing; run cargo build first"
+  fi
+
+  echo
   echo "rig: $passed passed, $failed failed"
   [ "$failed" -eq 0 ]
-' rig "$bin"
+' rig "$bin" "$agent_bin"

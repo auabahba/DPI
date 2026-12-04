@@ -1,0 +1,12 @@
+[Unit]
+Description=DPI Inspector diagnostic agent socket
+Documentation=https://github.com/auabahba/DPI
+
+[Socket]
+ListenStream=/run/dpi/agent.sock
+DirectoryMode=0755
+SocketMode=0660
+SocketGroup=dpi
+
+[Install]
+WantedBy=sockets.target

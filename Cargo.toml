@@ -1,6 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["crates/dpi-core", "crates/dpi-sources", "crates/dpi-cli"]
+members = [
+    "crates/dpi-core",
+    "crates/dpi-sources",
+    "crates/dpi-agent",
+    "crates/dpi-cli",
+]
 
 [workspace.package]
 version = "0.1.0"

@@ -1,0 +1,31 @@
+[Unit]
+Description=DPI Inspector diagnostic agent (CAP_NET_ADMIN, CAP_BPF)
+Documentation=https://github.com/auabahba/DPI
+Requires=dpi-agent.socket
+After=dpi-agent.socket
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/dpi-agent
+User=dpi
+Group=dpi
+
+# Exactly two capabilities, handed over ambiently: WireGuard state needs
+# CAP_NET_ADMIN, eBPF drop reasons will need CAP_BPF. Nothing else.
+AmbientCapabilities=CAP_NET_ADMIN CAP_BPF
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_BPF
+NoNewPrivileges=yes
+
+# The agent talks to the kernel over netlink and to systemd-resolved over a
+# unix socket. It needs no other address family, no writable filesystem and no
+# home directory.
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

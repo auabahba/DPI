@@ -1,23 +1,33 @@
 //! `dpi` — command line entry point for the DPI Inspector.
 //!
-//! M0 read live TCP sockets out of `NETLINK_SOCK_DIAG`; M1 adds the route
-//! table, the policy rules and WireGuard peer state, and runs the first
-//! detectors over them. No packet capture, no payload inspection, and no
-//! shelling out to `ip`, `ss` or `wg`: everything is decoded from the kernel.
+//! M0 read live TCP sockets out of `NETLINK_SOCK_DIAG`; M1 added the route
+//! table, the policy rules and WireGuard peer state, and ran the first
+//! detectors over them. M2 adds `dpi-agent`: `check` asks the socket-activated
+//! agent for the WireGuard state (`CAP_NET_ADMIN`) and a systemd-resolved
+//! query window (Varlink, polkit), and falls back to in-process collection
+//! when the agent is not running. No packet capture, no payload inspection,
+//! and no shelling out to `ip`, `ss` or `wg`: everything is decoded from the
+//! kernel or the system's own interfaces.
 
-mod caps;
 mod render;
 mod sockdiag;
 mod tcpinfo;
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::net::IpAddr;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
-use dpi_core::detectors::{syn_blackhole, wireguard as wireguard_rules};
+use dpi_agent::client::Agent;
+use dpi_agent::protocol::PeerRow;
+use dpi_core::detectors::{dns_servfail, syn_blackhole, wireguard as wireguard_rules};
 use dpi_core::{Finding, RedactionMode, Redactor, Timestamp};
+use dpi_sources::caps;
 use dpi_sources::{link, route, rule, wireguard};
+
+const DEFAULT_AGENT_SOCKET: &str = "/run/dpi/agent.sock";
+const DEFAULT_DNS_WINDOW_SECS: u64 = 2;
 
 const USAGE: &str = "\
 dpi — Linux network diagnostics
@@ -26,7 +36,7 @@ USAGE:
     dpi sockets [--redact]
     dpi routes [--redact]
     dpi rules [--redact]
-    dpi check
+    dpi check [--agent PATH | --no-agent] [--dns-window SECS]
 
 COMMANDS:
     sockets     Live TCP sockets with per-socket tcp_info (netlink sock_diag)
@@ -35,8 +45,11 @@ COMMANDS:
     check       Run the detectors over the sources available to this user
 
 OPTIONS:
-    --redact    Mask addresses (/24 for IPv4, /64 for IPv6) before printing
-    -h, --help  Show this help
+    --redact            Mask addresses (/24 for IPv4, /64 for IPv6)
+    --agent PATH        dpi-agent socket (default $DPI_AGENT_SOCKET or /run/dpi/agent.sock)
+    --no-agent          Use this process only, even if an agent socket exists
+    --dns-window SECS   Window for resolved query results via the agent (default 2)
+    -h, --help          Show this help
 ";
 
 fn main() -> ExitCode {
@@ -158,21 +171,32 @@ fn cmd_rules(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+struct CheckOptions {
+    dns_window_secs: u64,
+    agent: Option<PathBuf>,
+    no_agent: bool,
+}
+
 fn cmd_check(args: &[String]) -> Result<(), String> {
     for arg in args {
-        match arg.as_str() {
-            "-h" | "--help" => {
-                print!("{USAGE}");
-                return Ok(());
-            }
-            other => return Err(format!("unknown option {other:?} (try `dpi check --help`)")),
+        if matches!(arg.as_str(), "-h" | "--help") {
+            print!("{USAGE}");
+            return Ok(());
         }
     }
-
-    let capabilities = caps::Capabilities::read()
-        .map_err(|error| format!("cannot read /proc/self/status: {error}"))?;
-    let labels = Redactor::new(RedactionMode::Hashed);
+    let options = parse_check_options(args)?;
     let observed_at = Timestamp::now();
+    let labels = Redactor::new(RedactionMode::Hashed);
+    let local_capabilities = caps::Capabilities::read()
+        .map_err(|error| format!("cannot read /proc/self/status: {error}"))?;
+
+    println!(
+        "dpi check · uid {} · local capabilities: {}",
+        current_uid(),
+        local_capabilities.summary()
+    );
+
+    let mut findings: Vec<Finding> = Vec::new();
 
     let mut socket_rows = Vec::new();
     let mut socket_note = None;
@@ -197,7 +221,18 @@ fn cmd_check(args: &[String]) -> Result<(), String> {
         .filter(|row| row.state == sockdiag::TCP_SYN_SENT)
         .count();
 
-    let mut findings: Vec<Finding> = Vec::new();
+    let mut agent = connect_agent(&options);
+
+    let wireguard_source = match &mut agent {
+        Some(agent) => match agent.wireguard() {
+            Ok(peers) => WireguardSource::Agent(peers),
+            Err(error) => WireguardSource::Unavailable(format!("agent: {error}")),
+        },
+        None => match wireguard::dump() {
+            Ok(devices) => WireguardSource::Devices(devices),
+            Err(error) => WireguardSource::Unavailable(wireguard_detail(&error)),
+        },
+    };
 
     let peers: Vec<syn_blackhole::SynSentPeer> = socket_rows
         .iter()
@@ -215,22 +250,74 @@ fn cmd_check(args: &[String]) -> Result<(), String> {
         .collect();
     findings.extend(syn_blackhole::evaluate(&peers));
 
-    let wireguard_state = wireguard::dump();
-    if let Ok(devices) = &wireguard_state {
-        let mut peers = Vec::new();
-        for device in devices {
-            for (index, peer) in device.peers.iter().enumerate() {
-                peers.push(wireguard_rules::Peer {
-                    name: format!("{}#{}", device.name, index),
-                    last_handshake: peer.last_handshake_secs.map(Timestamp::from_secs),
-                    tx_bytes: peer.tx_bytes,
-                    rx_bytes: peer.rx_bytes,
-                    observed_at,
-                });
-            }
+    let (wireguard_state, wireguard_detail) = match &wireguard_source {
+        WireguardSource::Agent(rows) => {
+            let devices: BTreeSet<&str> = rows.iter().map(|row| row.device.as_str()).collect();
+            let peers: Vec<wireguard_rules::Peer> = rows
+                .iter()
+                .map(|row| agent_peer(row, observed_at))
+                .collect();
+            findings.extend(wireguard_rules::evaluate(&peers));
+            (
+                SourceState::Ok,
+                format!("{} devices, {} peers", devices.len(), rows.len()),
+            )
         }
-        findings.extend(wireguard_rules::evaluate(&peers));
-    }
+        WireguardSource::Devices(devices) => {
+            let mut peers = Vec::new();
+            for device in devices {
+                for (index, peer) in device.peers.iter().enumerate() {
+                    peers.push(wireguard_rules::Peer {
+                        name: format!("{}#{index}", device.name),
+                        last_handshake: peer.last_handshake_secs.map(Timestamp::from_secs),
+                        tx_bytes: peer.tx_bytes,
+                        rx_bytes: peer.rx_bytes,
+                        observed_at,
+                    });
+                }
+            }
+            findings.extend(wireguard_rules::evaluate(&peers));
+            (
+                SourceState::Ok,
+                format!("{} devices, {} peers", devices.len(), peers.len()),
+            )
+        }
+        WireguardSource::Unavailable(detail) => (SourceState::Unavailable, detail.clone()),
+    };
+
+    let dns = match &mut agent {
+        Some(agent) if options.dns_window_secs > 0 => agent
+            .dns(options.dns_window_secs)
+            .map_err(|error| format!("agent: {error}")),
+        Some(_) => Err("collection disabled (--dns-window 0)".to_owned()),
+        None => Err(
+            "no agent: start dpi-agent.service to collect systemd-resolved statistics".to_owned(),
+        ),
+    };
+
+    let (dns_state, dns_detail) = match dns {
+        Ok(report) => {
+            let mut detail = format!(
+                "{} queries, {} SERVFAIL in {}s",
+                report.queries, report.servfail, report.window_secs
+            );
+            if let Some(statistics) = report.statistics {
+                detail.push_str(&format!(
+                    " · resolved since start: {} transactions, {} failed responses",
+                    statistics.transactions, statistics.failed
+                ));
+            }
+            findings.extend(dns_servfail::evaluate(&dns_servfail::DnsWindow {
+                resolver: "resolver:systemd-resolved".to_owned(),
+                queries: report.queries,
+                servfail: report.servfail,
+                window_secs: report.window_secs,
+                observed_at,
+            }));
+            (SourceState::Ok, detail)
+        }
+        Err(detail) => (SourceState::Unavailable, detail),
+    };
 
     findings.sort_by(|left, right| {
         right
@@ -240,11 +327,6 @@ fn cmd_check(args: &[String]) -> Result<(), String> {
             .then(left.id().cmp(right.id()))
     });
 
-    println!(
-        "dpi check · uid {} · effective capabilities: {}",
-        current_uid(),
-        capabilities.summary()
-    );
     println!();
     println!("sources");
 
@@ -276,26 +358,98 @@ fn cmd_check(args: &[String]) -> Result<(), String> {
         },
     );
 
-    match &wireguard_state {
-        Ok(devices) => {
-            let peers: usize = devices.iter().map(|device| device.peers.len()).sum();
-            print_source(
-                "wireguard",
-                SourceState::Ok,
-                &format!("{} devices, {peers} peers", devices.len()),
-            );
-        }
-        Err(error) => print_source("wireguard", SourceState::Unavailable, &wireguard_detail(error)),
-    }
-    print_source(
-        "dns",
-        SourceState::Unavailable,
-        "systemd-resolved statistics are not collected yet (planned: agent over D-Bus)",
-    );
+    print_source("wireguard", wireguard_state, &wireguard_detail);
+    print_source("dns", dns_state, &dns_detail);
 
     println!();
     print!("{}", render::findings(&findings));
     Ok(())
+}
+
+enum WireguardSource {
+    /// Peers the agent read with `CAP_NET_ADMIN`.
+    Agent(Vec<PeerRow>),
+    /// Devices this process read itself.
+    Devices(Vec<wireguard::Device>),
+    Unavailable(String),
+}
+
+fn connect_agent(options: &CheckOptions) -> Option<Agent> {
+    if options.no_agent {
+        return None;
+    }
+    let path = options.agent.clone().unwrap_or_else(agent_socket);
+    match Agent::connect(&path) {
+        Ok(mut agent) => {
+            match agent.capabilities() {
+                Ok(capabilities) => println!(
+                    "agent {} · effective {} · ambient {}",
+                    path.display(),
+                    capabilities.summary(),
+                    capabilities.ambient_summary()
+                ),
+                Err(error) => {
+                    println!("agent {} · capabilities unavailable ({error})", path.display())
+                }
+            }
+            Some(agent)
+        }
+        Err(error) => {
+            println!("agent not connected: {}: {error}", path.display());
+            None
+        }
+    }
+}
+
+fn agent_socket() -> PathBuf {
+    std::env::var_os("DPI_AGENT_SOCKET")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_AGENT_SOCKET))
+}
+
+fn agent_peer(row: &PeerRow, observed_at: Timestamp) -> wireguard_rules::Peer {
+    wireguard_rules::Peer {
+        name: format!("{}#{}", row.device, row.index),
+        last_handshake: row.last_handshake_secs.map(Timestamp::from_secs),
+        tx_bytes: row.tx_bytes,
+        rx_bytes: row.rx_bytes,
+        observed_at,
+    }
+}
+
+fn parse_check_options(args: &[String]) -> Result<CheckOptions, String> {
+    let mut options = CheckOptions {
+        dns_window_secs: DEFAULT_DNS_WINDOW_SECS,
+        agent: None,
+        no_agent: false,
+    };
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--dns-window" => {
+                let value = args
+                    .get(index + 1)
+                    .ok_or("--dns-window needs a value".to_owned())?;
+                options.dns_window_secs = value.parse().map_err(|_| {
+                    format!("--dns-window takes whole seconds, not {value:?}")
+                })?;
+                index += 2;
+            }
+            "--agent" => {
+                let value = args
+                    .get(index + 1)
+                    .ok_or("--agent needs a path".to_owned())?;
+                options.agent = Some(PathBuf::from(value));
+                index += 2;
+            }
+            "--no-agent" => {
+                options.no_agent = true;
+                index += 1;
+            }
+            other => return Err(format!("unknown option {other:?} (try `dpi check --help`)")),
+        }
+    }
+    Ok(options)
 }
 
 fn wireguard_detail(error: &std::io::Error) -> String {
@@ -419,5 +573,30 @@ mod tests {
 
         let local_only = vec![row("10.0.0.0/8", route::RTN_UNICAST, 255)];
         assert!(!routed(&local_only, "10.1.2.3".parse().unwrap()));
+    }
+
+    #[test]
+    fn check_options_default_to_a_two_second_window() {
+        let options = parse_check_options(&[]).expect("defaults");
+        assert_eq!(options.dns_window_secs, DEFAULT_DNS_WINDOW_SECS);
+        assert_eq!(options.agent, None);
+        assert!(!options.no_agent);
+    }
+
+    #[test]
+    fn check_options_parse_agent_and_window() {
+        let options = parse_check_options(&[
+            "--agent".to_owned(),
+            "/tmp/agent.sock".to_owned(),
+            "--dns-window".to_owned(),
+            "5".to_owned(),
+        ])
+        .expect("options");
+        assert_eq!(options.agent, Some(PathBuf::from("/tmp/agent.sock")));
+        assert_eq!(options.dns_window_secs, 5);
+
+        assert!(parse_check_options(&["--dns-window".to_owned()]).is_err());
+        assert!(parse_check_options(&["--dns-window".to_owned(), "soon".to_owned()]).is_err());
+        assert!(parse_check_options(&["--watch".to_owned()]).is_err());
     }
 }
