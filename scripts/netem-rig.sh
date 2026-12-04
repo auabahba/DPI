@@ -136,13 +136,19 @@ exec unshare -rn bash -euo pipefail -c '
 
   echo
   echo "scenario 5: the local model over the evidence pack"
-  checked=$("$bin" check --show-evidence --model-cmd "cat >/dev/null; printf \"HYPOTHESIS: the path filters SYNs [evidence: E1]\\nHYPOTHESIS: invented [evidence: E99]\\n\"")
+  # The fake model answers both calls: hypotheses when it sees the pack, and a
+  # numbered check when it sees the second prompt. `CHECK H3` names a
+  # hypothesis that was never accepted, so the refusal is exercised too.
+  checked=$("$bin" check --show-evidence --model-cmd "grep -q \"CHECK H1\" && printf \"CHECK H1: ip neigh show\\nCHECK H3: wg show\\n\" || printf \"HYPOTHESIS: the path filters SYNs [evidence: E1]\\nHYPOTHESIS: invented [evidence: E99]\\n\"")
   echo "$checked"
   contains "$checked" "evidence pack" "the redacted pack is printed"
   contains "$checked" "E1:" "the pack is numbered for citations"
   contains "$checked" "inferred · 1 hypothesis" "the model hypothesis stays apart from the findings"
   contains "$checked" "speculative" "the model sentence is labelled speculative, never confirmed"
   contains "$checked" "unknown evidence id \"E99\"" "a citation outside the pack is rejected"
+  contains "$checked" "check: ip neigh show" "the second call prints its check under the hypothesis"
+  contains "$checked" "CHECK for an unknown hypothesis \"H3\"" "a check naming no accepted hypothesis is refused"
+  contains "$checked" "\"H3\": CHECK H3: wg show" "the refused check is echoed with its CHECK prefix"
 
   echo
   echo "rig: $passed passed, $failed failed"
