@@ -14,3 +14,4 @@ path = "src/main.rs"
 dpi-agent = { path = "../dpi-agent" }
 dpi-core = { path = "../dpi-core" }
 dpi-sources = { path = "../dpi-sources" }
+libc = "0.2"

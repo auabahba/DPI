@@ -1,0 +1,196 @@
+//! The local model, as a command the user runs.
+//!
+//! `dpi` itself contains no network code: it starts the command you pass to
+//! `--model-cmd`, writes the prompt to its stdin and reads the reply from
+//! its stdout. The runtime (llama.cpp, a local server wrapper, a script) is yours
+//! and stays on this machine; the model reads the redacted evidence pack and
+//! nothing else, and everything it answers is a hypothesis.
+//!
+//! The command is bounded: [`Config::timeout`] caps how long it may run, so a
+//! model that never finishes cannot hang the diagnosis.
+
+use std::io::{Read, Write};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use dpi_core::evidence::EvidencePack;
+use dpi_core::hypothesis::{self, Reply};
+
+/// How long the model may run when the caller does not set a timeout.
+pub const DEFAULT_TIMEOUT_SECS: u64 = 60;
+
+pub struct Config {
+    /// Shell command that reads the prompt on stdin and writes its answer
+    /// on stdout.
+    pub command: String,
+    pub timeout: Duration,
+}
+
+/// Runs the local model over `pack` and parses what it answers.
+pub fn run(pack: &EvidencePack, config: &Config) -> Result<Reply, String> {
+    let output = execute(&config.command, &prompt(pack), config.timeout)?;
+    Ok(hypothesis::parse_reply(&output, pack))
+}
+
+/// The exact text the model sees: the format is the contract the parser
+/// enforces, and the pack is the only evidence it may cite.
+pub fn prompt(pack: &EvidencePack) -> String {
+    let mut prompt = String::new();
+    prompt.push_str(
+        "You are a local network diagnostic assistant. The evidence pack below comes from one Linux machine and is redacted: names are salted tokens (d:...), addresses keep only their network prefix, and ports appear as roles such as vpn:wireguard. Query names, payloads and secrets are not included.\n\n",
+    );
+    prompt.push_str(
+        "Answer with at most 8 lines, each exactly:\nHYPOTHESIS: <one sentence about what is likely failing> [evidence: E1, E2]\n\nCite only evidence ids that appear below, and only the ones that support the sentence. Everything you write is a speculation for a human to verify; it is never a confirmed finding.\n\nEvidence pack:\n",
+    );
+    for entry in pack.entries() {
+        prompt.push_str(&format!("{}: {}\n", entry.id(), entry.text()));
+    }
+    prompt
+}
+
+fn execute(command: &str, prompt: &str, timeout: Duration) -> Result<String, String> {
+    let mut child = Command::new("sh")
+        .arg("-c")
+        .arg(command)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        // A shell may fork the real model, so the whole group has to be
+        // killable when the timeout fires.
+        .process_group(0)
+        .spawn()
+        .map_err(|error| format!("cannot start the model: {error}"))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        if let Err(error) = stdin
+            .write_all(prompt.as_bytes())
+            .and_then(|()| stdin.flush())
+        {
+            // A model that does not read stdin is not a failure by itself;
+            // its exit status and output still decide.
+            if error.kind() != std::io::ErrorKind::BrokenPipe {
+                return Err(format!("the model did not read its prompt: {error}"));
+            }
+        }
+    }
+
+    // Reading on this thread would block until the model closes its stdout,
+    // so a timeout could never fire. The reader thread always ends when the
+    // pipe closes, including after `kill`.
+    let reader = child.stdout.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = pipe.read_to_string(&mut text);
+            text
+        })
+    });
+
+    let deadline = Instant::now() + timeout;
+    let outcome = loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break Ok(()),
+            Ok(Some(status)) => {
+                let _ = child.kill();
+                break Err(format!("the model exited with {status}"));
+            }
+            Ok(None) if Instant::now() >= deadline => {
+                terminate(&mut child);
+                break Err(format!(
+                    "the model did not finish in {}ms",
+                    timeout.as_millis()
+                ));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(error) => {
+                terminate(&mut child);
+                break Err(format!("cannot wait for the model: {error}"));
+            }
+        }
+    };
+
+    let output = reader
+        .map(|reader| reader.join().unwrap_or_default())
+        .unwrap_or_default();
+    outcome.map(|()| output)
+}
+
+/// Kills the model's whole process group, not only the shell that started
+/// it: the real runtime may be a grandchild that still holds the pipe.
+fn terminate(child: &mut Child) {
+    let pid = child.id() as i32;
+    // SAFETY: `process_group(0)` made the child the leader of a group that
+    // exists while it runs; a negative pid names that group, so this cannot
+    // signal this process or another one's group.
+    unsafe {
+        libc::kill(-pid, libc::SIGKILL);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dpi_core::Confidence;
+
+    fn pack() -> EvidencePack {
+        EvidencePack::new(vec![
+            "tcp SYN_SENT vpn:wireguard retrans=6".to_owned(),
+            "udp vpn:wireguard@203.0.113.0 neighbour=incomplete".to_owned(),
+        ])
+    }
+
+    #[test]
+    fn the_prompt_carries_the_pack_and_the_format() {
+        let prompt = prompt(&pack());
+        assert!(prompt.contains("HYPOTHESIS:"));
+        assert!(prompt.contains("E1: tcp SYN_SENT"));
+        assert!(prompt.contains("E2: udp vpn:wireguard@203.0.113.0"));
+        assert!(prompt.contains("never a confirmed finding"));
+    }
+
+    #[test]
+    fn a_local_command_answers_over_its_stdin() {
+        let reply = run(
+            &pack(),
+            &Config {
+                command: "cat >/dev/null; printf 'HYPOTHESIS: the SYN is filtered [evidence: E1]\\n'"
+                    .to_owned(),
+                timeout: Duration::from_secs(10),
+            },
+        )
+        .expect("reply");
+        assert_eq!(reply.hypotheses().len(), 1);
+        assert_eq!(reply.hypotheses()[0].confidence(), Confidence::Speculative);
+        assert_eq!(reply.hypotheses()[0].evidence().len(), 1);
+    }
+
+    #[test]
+    fn a_failing_command_is_an_error() {
+        let error = run(
+            &pack(),
+            &Config {
+                command: "exit 3".to_owned(),
+                timeout: Duration::from_secs(10),
+            },
+        )
+        .expect_err("must fail");
+        assert!(error.contains("exited with"), "got {error:?}");
+    }
+
+    #[test]
+    fn a_slow_model_times_out() {
+        let started = Instant::now();
+        let error = run(
+            &pack(),
+            &Config {
+                command: "sleep 5".to_owned(),
+                timeout: Duration::from_millis(150),
+            },
+        )
+        .expect_err("must time out");
+        assert!(error.contains("did not finish"), "got {error:?}");
+        assert!(started.elapsed() < Duration::from_secs(4));
+    }
+}
