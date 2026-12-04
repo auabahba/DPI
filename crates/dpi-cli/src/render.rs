@@ -349,6 +349,17 @@ pub fn hypotheses(reply: &hypothesis::Reply) -> String {
             ));
         }
     }
+    if reply.duplicates() > 0 {
+        let noun = if reply.duplicates() == 1 {
+            "line"
+        } else {
+            "lines"
+        };
+        out.push_str(&format!(
+            "  collapsed: {} duplicate {noun} identical to a hypothesis above\n",
+            reply.duplicates()
+        ));
+    }
     for rejection in reply.rejections() {
         out.push_str(&format!("  rejected: {rejection}\n"));
     }
@@ -510,5 +521,21 @@ mod tests {
         assert!(rendered.starts_with("inferred · 1 hypothesis from the local model"));
         assert!(rendered.contains("H1 [speculative] the path filters SYNs [E1]"));
         assert!(rendered.contains("rejected: unknown evidence id \"E9\""));
+    }
+
+    #[test]
+    fn collapsed_duplicates_are_counted_not_printed_twice() {
+        let pack = EvidencePack::new(vec!["a".to_owned()]);
+        let reply = hypothesis::parse_reply(
+            "HYPOTHESIS: the path filters SYNs [evidence: E1]\n\
+             HYPOTHESIS: the path filters SYNs [evidence: E1]",
+            &pack,
+        );
+        let rendered = hypotheses(&reply);
+        assert_eq!(rendered.matches("the path filters SYNs").count(), 1);
+        assert!(
+            rendered.contains("collapsed: 1 duplicate line identical to a hypothesis above"),
+            "got {rendered:?}"
+        );
     }
 }

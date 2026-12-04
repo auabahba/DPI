@@ -97,9 +97,10 @@ references, so each sentence can be traced back to the numbers behind it.
 
 `--json` prints the same run as one document (`schema: dpi.check/1`) instead
 of the text report: the findings, the pack their citations refer to, and the
-model's hypotheses and rejections. Timestamps, capabilities and the source
-table are left out, so two runs are compared by diffing the document and
-what differs is the diagnosis rather than the clock.
+model's hypotheses, the count of exact duplicates it collapsed, and its
+rejections. Timestamps, capabilities and the source table are left out, so two
+runs are compared by diffing the document and what differs is the diagnosis
+rather than the clock.
 
 ## Inference
 
@@ -122,11 +123,14 @@ The reply is parsed strictly. A line must be
     HYPOTHESIS: <one sentence> [evidence: E1, E3]
 
 Every cited id must exist in the pack the model was shown; a citation outside
-it is rejected and printed, not repaired. `Hypothesis` has no confidence field
-that could make it anything but `speculative`, so a model's sentence can never
-become a `Finding`: confirmed findings still come only from detectors over
-evidence. `--model-timeout SECS` bounds the run (default 60) and the whole
-process group is killed when it fires.
+it is rejected and printed, not repaired. An exact duplicate of an earlier
+line — same sentence, same citations — is collapsed into it and counted
+instead of printed twice: `duplicates` in `--json`, and a `collapsed:` line in
+the text report. `Hypothesis` has no confidence field that could make it
+anything but `speculative`, so a model's sentence can never become a
+`Finding`: confirmed findings still come only from detectors over evidence.
+`--model-timeout SECS` bounds the run (default 60) and the whole process group
+is killed when it fires.
 
 `scripts/local-model.sh` is the reference adapter: it hands the prompt to
 llama.cpp's `llama-cli` and a small instruct GGUF on stdin, and contains no
