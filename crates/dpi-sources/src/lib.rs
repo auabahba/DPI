@@ -7,12 +7,17 @@
 //!
 //! The only `unsafe` code in the workspace is the socket syscall layer inside
 //! [`netlink`]; everything above it decodes byte slices and returns errors
-//! instead of panicking.
+//! instead of panicking. `/proc` ([`caps`]) and Varlink ([`varlink`],
+//! [`resolved`]) are plain files and unix streams, so they need none.
 
 #![deny(unsafe_code)]
 
+pub mod caps;
+pub mod json;
 pub mod link;
 pub mod netlink;
+pub mod resolved;
 pub mod route;
 pub mod rule;
+pub mod varlink;
 pub mod wireguard;
