@@ -347,6 +347,9 @@ pub fn hypotheses(reply: &hypothesis::Reply) -> String {
                 index + 1,
                 hypothesis.confidence()
             ));
+            if let Some(check) = hypothesis.check() {
+                out.push_str(&format!("    check: {check}\n"));
+            }
         }
     }
     if reply.duplicates() > 0 {
@@ -521,6 +524,22 @@ mod tests {
         assert!(rendered.starts_with("inferred · 1 hypothesis from the local model"));
         assert!(rendered.contains("H1 [speculative] the path filters SYNs [E1]"));
         assert!(rendered.contains("rejected: unknown evidence id \"E9\""));
+    }
+
+    #[test]
+    fn a_next_check_is_printed_under_its_hypothesis() {
+        let pack = EvidencePack::new(vec!["a".to_owned()]);
+        let reply = hypothesis::parse_reply(
+            "HYPOTHESIS: the path filters SYNs [evidence: E1]\nCHECK: ss -tn state syn-sent",
+            &pack,
+        );
+        let rendered = hypotheses(&reply);
+        assert!(
+            rendered.contains(
+                "  H1 [speculative] the path filters SYNs [E1]\n    check: ss -tn state syn-sent\n"
+            ),
+            "got {rendered:?}"
+        );
     }
 
     #[test]

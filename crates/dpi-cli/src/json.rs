@@ -105,6 +105,10 @@ fn inference_section(outcome: &Inference) -> Json {
                         .iter()
                         .map(|id| Json::String(id.to_string()))
                         .collect();
+                    let check = match hypothesis.check() {
+                        Some(check) => Json::String(check.to_owned()),
+                        None => Json::Null,
+                    };
                     Json::Object(vec![
                         ("text", Json::String(hypothesis.text().to_owned())),
                         (
@@ -112,6 +116,7 @@ fn inference_section(outcome: &Inference) -> Json {
                             Json::String(hypothesis.confidence().as_str().to_owned()),
                         ),
                         ("evidence", Json::Array(evidence)),
+                        ("check", check),
                     ])
                 })
                 .collect();
@@ -139,6 +144,7 @@ fn inference_section(outcome: &Inference) -> Json {
 enum Json {
     String(String),
     Number(usize),
+    Null,
     Array(Vec<Json>),
     Object(Vec<(&'static str, Json)>),
 }
@@ -148,6 +154,7 @@ impl Json {
         match self {
             Json::String(value) => quote(value),
             Json::Number(value) => value.to_string(),
+            Json::Null => "null".to_owned(),
             Json::Array(items) if items.is_empty() => "[]".to_owned(),
             Json::Array(items) => {
                 let lines: Vec<String> = items
@@ -260,8 +267,22 @@ mod tests {
         assert!(compact.contains("\"text\": \"the hop is dead\""));
         assert!(compact.contains("\"evidence\": [ \"E1\" ]"));
         assert!(compact.contains("\"duplicates\": 0"));
+        assert!(compact.contains("\"check\": null"));
         assert!(compact.contains("reading neighbour.state=0"));
         assert!(compact.contains("\"reason\": \"unknown evidence id \\\"E9\\\""));
+    }
+
+    #[test]
+    fn a_check_rides_with_its_hypothesis() {
+        let reply = parse_reply(
+            "HYPOTHESIS: the hop is dead [evidence: E1]\nCHECK: ip neigh show\n\
+             HYPOTHESIS: the peer is silent [evidence: E1]",
+            &pack(),
+        );
+        let rendered = report(&[], &pack(), &Inference::Ok(reply));
+        let compact = rendered.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(compact.contains("\"check\": \"ip neigh show\""), "got {compact}");
+        assert_eq!(rendered.matches("\"check\": null").count(), 1);
     }
 
     #[test]
