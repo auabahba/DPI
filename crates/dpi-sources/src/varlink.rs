@@ -220,10 +220,7 @@ mod tests {
         let mut connection = Connection::connect(&server.path).expect("connect");
         let reply = connection.call("io.example.Method").expect("reply");
         assert_eq!(
-            reply
-                .get("parameters")
-                .and_then(|value| value.get("value"))
-                .and_then(Value::as_u64),
+            reply.get("parameters").and_then(|value| value.get("value")).and_then(Value::as_u64),
             Some(42)
         );
         assert!(!continues(&reply));
@@ -241,7 +238,10 @@ mod tests {
 
         let mut states = Vec::new();
         loop {
-            match connection.next_reply(Duration::from_millis(50)).expect("reply") {
+            match connection
+                .next_reply(Duration::from_millis(50))
+                .expect("reply")
+            {
                 Some(reply) => {
                     if let Some(state) = reply
                         .get("parameters")

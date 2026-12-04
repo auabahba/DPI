@@ -227,7 +227,10 @@ mod tests {
 
     #[test]
     fn windows_and_statistics_round_trip() {
-        assert_eq!(parse_dns(&dns_line(3, 10, 6)), Some((3, 10, 6)));
+        assert_eq!(
+            parse_dns(&dns_line(3, 10, 6)),
+            Some((3, 10, 6))
+        );
         assert_eq!(parse_statistics(&statistics_line(620, 3, 1)), Some((620, 3, 1)));
         assert_eq!(parse_dns("dns\t3\tmany\t1"), None);
     }

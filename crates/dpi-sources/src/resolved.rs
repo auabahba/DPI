@@ -1,4 +1,4 @@
-//! The systemd-resolved collector over Varlink.
+//! systemd-resolved over Varlink: the DNS statistics collector.
 //!
 //! Two methods live on `/run/systemd/resolve/io.systemd.Resolve.Monitor`:
 //!
@@ -218,6 +218,11 @@ mod tests {
         assert_eq!(statistics.transactions, 620);
         assert_eq!(statistics.failed, 3);
         assert_eq!(statistics.current, 1);
+        assert!(server
+            .handle
+            .as_ref()
+            .map(|_| true)
+            .unwrap_or(false));
     }
 
     #[test]
@@ -239,6 +244,7 @@ mod tests {
         let window = collect_window(&server.path, Duration::from_millis(120)).expect("window");
         assert_eq!(window.queries, 11);
         assert_eq!(window.servfail, 6);
+        assert_eq!(window.window_secs, 0);
     }
 
     #[test]

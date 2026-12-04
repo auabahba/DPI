@@ -112,9 +112,7 @@ mod tests {
         let response = respond("status", &Config::default(), &caps::Capabilities::default());
         assert!(response.starts_with("ok\n"));
         assert!(response.ends_with("end\n"));
-        assert!(response
-            .lines()
-            .any(|line| protocol::parse_caps(line).is_some()));
+        assert!(response.lines().any(|line| protocol::parse_caps(line).is_some()));
     }
 
     #[test]
