@@ -115,7 +115,7 @@ exec unshare -rn bash -euo pipefail -c '
     contains "$checked" "findings · none" "a clean run over the agent reports no findings"
     [ "$agent_status" -eq 0 ] && pass "the agent exits after its single client" || fail "the agent exits after its single client"
   else
-    fail "agent_bin is missing; run cargo build first"
+    fail "$agent_bin is missing; run cargo build first"
   fi
 
   echo
