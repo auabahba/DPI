@@ -110,6 +110,11 @@ command you supply (`--model-cmd`), so the runtime (llama.cpp, a local server
 wrapper, a script) is yours; `dpi` itself contains no network code and never
 contacts an API.
 
+The command runs **twice**. The first call asks only for the hypotheses, and a
+second, separate call asks for one check per accepted hypothesis: the check is
+cheap once the sentences exist, and asking for it in the same reply cost the
+smaller model its citations. Each call gets its own `--model-timeout`.
+
 The model sees exactly one thing: the **evidence pack**, printed by
 `--show-evidence`. It is built from the kernel observations after
 `dpi_core::Redactor`: salted domain tokens (`d:`…), addresses shortened to
@@ -123,16 +128,21 @@ The reply is parsed strictly. A line must be
     HYPOTHESIS: <one sentence> [evidence: E1, E3]
 
 Every cited id must exist in the pack the model was shown; a citation outside
-it is rejected and printed, not repaired. A next check gets its own line
-directly below its hypothesis, so the sentence never has to carry it:
+it is rejected and printed, not repaired. The second call answers with one
+numbered line per hypothesis, and sees only those sentences — never the pack,
+so it cannot introduce a citation the first reply did not earn:
 
-    CHECK: <one command a human could run next>
+    CHECK H1: <one command a human could run next>
 
-A check cites nothing and belongs to the accepted hypothesis above it. It is
-refused as a whole — never shortened or repaired — when that line was
-rejected, when the hypothesis already has one, or when it is empty or longer
-than 200 characters. It is printed as `check:` under its hypothesis, and as
-that hypothesis' `check` field in `--json` (`null` when there is none). An
+A check cites nothing and belongs to the accepted hypothesis its number names.
+It is refused as a whole — never shortened or repaired — when that number
+names no accepted hypothesis, when the hypothesis already has one, or when it
+is empty or longer than 200 characters. A `CHECK:` line in the first reply is
+still attached to the hypothesis above it, for a model that offers one anyway.
+The check is printed as `check:` under its hypothesis, and as that hypothesis'
+`check` field in `--json` (`null` when there is none); a second call that
+fails keeps the hypotheses and is reported as `checks unavailable:` (and
+`checks_unavailable` in `--json`) instead of looking like "none offered". An
 exact duplicate of an earlier line — same sentence, same citations — is
 collapsed into it and counted instead of printed twice: `duplicates` in
 `--json`, and a `collapsed:` line in the text report. A CHECK line under a
