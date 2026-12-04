@@ -1,0 +1,18 @@
+[package]
+name = "dpi-agent"
+description = "Socket-activated, privileged diagnostic helper for the DPI Inspector"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "dpi_agent"
+path = "src/lib.rs"
+
+[[bin]]
+name = "dpi-agent"
+path = "src/main.rs"
+
+[dependencies]
+dpi-sources = { path = "../dpi-sources" }
