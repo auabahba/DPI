@@ -14,4 +14,4 @@ set -eu
 model=${DPI_MODEL:?set DPI_MODEL to a GGUF instruct model}
 llama=${LLAMA_CLI:-llama-cli}
 prompt=$(cat)
-exec "$llama" -m "$model" -st --temp 0 -n 256 --no-display-prompt -p "$prompt"
+exec "$llama" -m "$model" -st --temp 0 -n 512 --no-display-prompt -p "$prompt"
