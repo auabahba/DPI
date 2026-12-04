@@ -7,6 +7,7 @@
 
 pub mod dns_servfail;
 pub mod syn_blackhole;
+pub mod udp_neighbour;
 pub mod wireguard;
 
 use crate::finding::FindingId;

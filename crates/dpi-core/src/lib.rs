@@ -14,7 +14,9 @@
 
 pub mod confidence;
 pub mod detectors;
+pub mod evidence;
 pub mod finding;
+pub mod hypothesis;
 mod error;
 pub mod model;
 pub mod redact;
