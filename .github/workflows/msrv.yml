@@ -51,15 +51,20 @@ jobs:
           cargo --version
 
       - name: Build the window
-        run: cargo build --release --manifest-path crates/dpi-gui/Cargo.toml
+        run: |
+          set -o pipefail
+          cargo build --release --manifest-path crates/dpi-gui/Cargo.toml 2>&1 | tail -20
 
       # The window's own tests parse a check document and run a stand-in `dpi`
       # script, so they need no display server and no window is ever opened:
       # only the eleven unit tests run, never a frame drawn. This is the only
       # job that executes them at all, since the crate is outside the
-      # workspace's `cargo test`.
+      # workspace's `cargo test`. Output is trimmed to the tail, which is where
+      # a failing test is reported.
       - name: Run the window's tests
-        run: cargo test --manifest-path crates/dpi-gui/Cargo.toml
+        run: |
+          set -o pipefail
+          cargo test --manifest-path crates/dpi-gui/Cargo.toml 2>&1 | tail -30
 
   # The unit tests never paint a pixel: egui's layout, the GL context and the
   # render pass only run when a window is actually shown, and no job above ever
@@ -93,11 +98,17 @@ jobs:
 
       # `xvfb-run` wants xauth for its cookie, `xwd` comes from x11-apps, and
       # libgl1-mesa-dri is the software renderer the GL context falls back to.
+      # The rest are what winit and glutin load by name at run time: without
+      # libxkbcommon-x11 the window panics before it paints anything, which is
+      # how this job first failed.
       - name: Install a virtual display and the capture tools
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
-            xvfb xauth x11-apps imagemagick libgl1-mesa-dri > /dev/null
+            xvfb xauth x11-apps imagemagick \
+            libgl1-mesa-dri libglx-mesa0 libegl1 \
+            libxkbcommon-x11-0 libx11-6 libxcursor1 libxrandr2 libxi6 libxinerama1 \
+            > /dev/null
 
       - name: Draw the window once and inspect the frame
         run: |
