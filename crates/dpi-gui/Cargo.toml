@@ -1,0 +1,31 @@
+[package]
+name = "dpi-gui"
+description = "One window over a dpi.check/1 document"
+version = "0.1.0"
+edition = "2021"
+# Not this repository's 1.75: the windowing framework needs 1.95, and a floor
+# that is declared is better than one that fails at build time.
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+
+# Its own workspace on purpose, matching the root manifest's `exclude`: the
+# window's dependency tree never enters the collectors' lockfile, so `cargo
+# build` at the root stays a Rust 1.75 build.
+[workspace]
+
+[[bin]]
+name = "dpi-gui"
+path = "src/main.rs"
+
+[dependencies]
+# The window is drawn by egui through a GL context on X11 or Wayland: no
+# webview, no browser, no C++ toolchain. The features are spelled out so the
+# dependency set is only what a native Linux window needs.
+eframe = { version = "0.38", default-features = false, features = [
+    "default_fonts",
+    "glow",
+    "wayland",
+    "x11",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
