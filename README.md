@@ -174,7 +174,7 @@ network code of its own.
 
 ```sh
 DPI_MODEL=$HOME/models/qwen2.5-1.5b-instruct-q4_k_m.gguf \
-  cargo run -- check --model-cmd 'sh scripts/local-model.sh' --model-timeout 120
+  cargo run -p dpi-cli -- check --model-cmd 'sh scripts/local-model.sh' --model-timeout 120
 ```
 
 Flag names drift between llama.cpp builds, so `llama-cli --help` is the
@@ -197,13 +197,13 @@ cargo test
 ## Run
 
 ```sh
-cargo run -- sockets    # live TCP sockets with per-socket tcp_info
-cargo run -- routes     # IPv4 and IPv6 route tables
-cargo run -- rules      # policy routing rules
-cargo run -- check      # run the detectors over the available sources
-cargo run -- check --dns-window 5   # longer resolved window, through the agent
-cargo run -- check --show-evidence  # print the redacted pack a model sees
-cargo run -- check --json           # one stable document for comparing runs
+cargo run -p dpi-cli -- sockets    # live TCP sockets with per-socket tcp_info
+cargo run -p dpi-cli -- routes     # IPv4 and IPv6 route tables
+cargo run -p dpi-cli -- rules      # policy routing rules
+cargo run -p dpi-cli -- check      # run the detectors over the available sources
+cargo run -p dpi-cli -- check --dns-window 5   # longer resolved window, through the agent
+cargo run -p dpi-cli -- check --show-evidence  # print the redacted pack a model sees
+cargo run -p dpi-cli -- check --json           # one stable document for comparing runs
 ```
 
 `--redact` (on `sockets`, `routes` and `rules`) masks addresses to `/24`
@@ -230,13 +230,19 @@ still live — the window deliberately offers no controls for them.
 ```sh
 cd crates/dpi-gui
 cargo run --release -- --model-cmd 'sh scripts/local-model.sh'
+
+# or install it and start it from the desktop entry
+cargo build --release
+sudo install -m755 target/release/dpi-gui /usr/local/bin/dpi-gui
+sudo install -m644 ../../packaging/desktop/dpi-gui.desktop /usr/share/applications/
+sudo update-desktop-database /usr/share/applications
 ```
 
 The window is its own workspace (the root manifest `exclude`s it), so it needs
 Rust 1.95 — the floor its framework declares — and its lockfile and target
-directory stay out of this repository. Linux on x86-64 only, enforced at
-compile time, drawing through X11 or Wayland: no webview, no browser, no
-network code.
+directory stay out of this repository. `packaging/desktop/dpi-gui.desktop` is
+the launcher entry. Linux on x86-64 only, enforced at compile time, drawing
+through X11 or Wayland: no webview, no browser, no network code.
 
 ## Fault injection
 
@@ -269,6 +275,7 @@ crates/dpi-agent    the socket-activated agent and its client
 crates/dpi-cli      the `dpi` binary and terminal rendering
 crates/dpi-gui      the window over one check document (own workspace; Linux, x86-64)
 packaging/systemd   dpi-agent.socket and dpi-agent.service
+packaging/desktop   the window's launcher entry
 scripts             toolchain bootstrap and the netem test rig
 ```
 
