@@ -1,11 +1,23 @@
 #!/usr/bin/env bash
 # Fault injection for the detectors.
 #
-# Creates a throwaway user + network namespace with a veth pair, black-holes
-# SYNs with `tc netem`, and checks that `tcp.syn_blackhole` fires on the
-# impaired path and stays quiet on a clean one. A third scenario starts
-# `dpi-agent` on a private socket and checks that `dpi check` talks to it and
-# reports a missing systemd-resolved instead of inventing a window.
+# Creates a throwaway user + network namespace with a veth pair and runs six
+# scenarios in it, 25 checks in all:
+#
+#   1. every SYN leaving the host side is dropped with `tc netem`, so
+#      `tcp.syn_blackhole` has to fire and stay labelled likely;
+#   2. the same connect with nothing impaired has to report no findings;
+#   3. `dpi-agent` on a private socket, which `dpi check` has to reach, with a
+#      missing systemd-resolved reported as unavailable rather than invented;
+#   4. a VPN UDP peer whose next hop never resolved, for
+#      `udp.neighbour_unresolved`;
+#   5. a fake local model over the evidence pack, answering both calls: the
+#      hypotheses must stay apart from the findings, the accepted check must
+#      print, and a citation or a check naming anything outside the pack must
+#      be refused, echoed with the prefix it was sent with;
+#   6. a first reply that is nothing but a bare CHECK line, which has no
+#      accepted hypothesis to attach to and must be refused and echoed the
+#      same way.
 #
 # Nothing outside the namespace is touched: no root, no host interfaces, no
 # host routes.

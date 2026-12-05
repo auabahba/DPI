@@ -45,7 +45,22 @@ agent is a socket-activated service that does exactly those two reads:
   (`--no-agent` forces that). Without the agent, WireGuard needs
   `CAP_NET_ADMIN` in your own process and `dns` reports `unavailable`.
 
-Install (as root):
+## Install
+
+One command does all of it:
+
+```sh
+git clone https://github.com/auabahba/DPI.git
+cd DPI
+bash scripts/install.sh
+```
+
+`scripts/install.sh` installs a C linker and the Rust toolchain if either is
+missing, builds the release binaries, creates the `dpi` system user and group,
+installs `dpi` and `dpi-agent` under `/usr/local/bin`, and installs, enables and
+starts `dpi-agent.socket`. It is idempotent, so re-running it after a `git pull`
+rebuilds and reinstalls in place, and it calls sudo itself: run it as your own
+user, not as root. The same steps by hand, as root:
 
 ```sh
 cargo build --release
@@ -200,16 +215,19 @@ the view is complete.
 ## Fault injection
 
 `scripts/netem-rig.sh` creates a throwaway user and network namespace with a
-veth pair, black-holes SYNs with `tc netem`, and verifies that
-`tcp.syn_blackhole` fires on the impaired path and stays quiet on a clean one.
-It then starts `dpi-agent` on a private socket and verifies that `dpi check`
-talks to it, reports the WireGuard view, and reports a missing resolved socket
-as unavailable. It also gives a VPN UDP peer a failed neighbour entry and
-checks `udp.neighbour_unresolved`, and runs `dpi check --model-cmd` with a
-tiny fake model to check that the inferred section stays separate from the
-findings. It needs `unshare`, `ip` and `tc` (iproute2), touches no host
-configuration, and leaves nothing behind (the namespace disappears with the
-process).
+veth pair and runs six scenarios there, 25 checks in all. It black-holes SYNs
+with `tc netem` and verifies that `tcp.syn_blackhole` fires on the impaired
+path and stays quiet on a clean one. It then starts `dpi-agent` on a private
+socket and verifies that `dpi check` talks to it, reports the WireGuard view,
+and reports a missing resolved socket as unavailable. It also gives a VPN UDP
+peer a failed neighbour entry and checks `udp.neighbour_unresolved`. Two model
+scenarios run `dpi check --model-cmd` against a fake model: the two-call path
+must keep the inferred hypotheses separate from the findings, print the
+accepted check, and refuse a citation and a check that name things outside the
+pack, echoing each refused line with its prefix; a first reply that is nothing
+but a bare `CHECK` line must be refused and echoed the same way. It needs
+`unshare`, `ip` and `tc` (iproute2), touches no host configuration, and leaves
+nothing behind (the namespace disappears with the process).
 
 ```sh
 cargo build
