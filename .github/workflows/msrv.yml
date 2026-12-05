@@ -36,7 +36,8 @@ jobs:
 
   # The window is out of the workspace, so the job above cannot reach it: its
   # framework declares 1.95 and only a release build ever touches it. Built
-  # here on that floor, with no lockfile to pin (the window commits none).
+  # and tested here on that floor, with no lockfile to pin (the window commits
+  # none).
   gui-1-95:
     runs-on: ubuntu-24.04
     steps:
@@ -51,3 +52,11 @@ jobs:
 
       - name: Build the window
         run: cargo build --release --manifest-path crates/dpi-gui/Cargo.toml
+
+      # The window's own tests parse a check document and run a stand-in `dpi`
+      # script, so they need no display server and no window is ever opened:
+      # only the eleven unit tests run, never a frame drawn. This is the only
+      # job that executes them at all, since the crate is outside the
+      # workspace's `cargo test`.
+      - name: Run the window's tests
+        run: cargo test --manifest-path crates/dpi-gui/Cargo.toml
