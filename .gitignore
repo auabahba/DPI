@@ -1,1 +1,8 @@
 /target
+
+# The window is its own workspace (see the root manifest's `exclude`), so it
+# gets its own lockfile and target directory. Both are build output of a
+# framework tree that is pinned by version, not by hash, and neither belongs in
+# the collectors' repository.
+crates/dpi-gui/target
+crates/dpi-gui/Cargo.lock

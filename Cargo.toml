@@ -7,6 +7,12 @@ members = [
     "crates/dpi-cli",
 ]
 
+# The window is deliberately not a member. It needs Rust 1.95 and a windowing
+# framework whose lockfile entries have no place in this workspace's, and
+# keeping it out is what makes `cargo build` here still a Rust 1.75 build with
+# a single dependency. Build it from its own directory.
+exclude = ["crates/dpi-gui"]
+
 [workspace.package]
 version = "0.1.0"
 edition = "2021"

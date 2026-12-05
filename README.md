@@ -184,8 +184,9 @@ from stdin.
 
 ## Build
 
-Rust 1.75 or newer. Exactly one external dependency (`libc`) and no async
-runtime:
+Rust 1.75 or newer. The collectors depend on exactly one external crate
+(`libc`) and no async runtime, and the window is kept out of this workspace so
+that stays true: `cargo build` here builds the CLI and the agent only.
 
 ```sh
 scripts/setup-toolchain.sh   # installs stable rustup if cargo is missing
@@ -211,6 +212,31 @@ cargo run -- check --json           # one stable document for comparing runs
 `dpi check` needs no privileges. Without `CAP_NET_ADMIN` the kernel only
 reports sockets owned by the caller, and `check` says so instead of pretending
 the view is complete.
+
+## The window
+
+`crates/dpi-gui` is one window over one `dpi check --json` document: findings
+on the left, the local model's hypotheses in their own narrower panel, the
+redacted evidence pack behind a single toggle, and one source line taken from
+the pack's own summary. There is no watch loop — a run is a snapshot, and
+**Run check** is what asks for the next one.
+
+It is a renderer, not a second collector: it runs the `dpi` binary beside it
+(`$DPI_BIN`, else `dpi` on `PATH`) and draws what comes back, so it cannot show
+anything the command line could not print. Arguments are passed through to
+`dpi check`, which is where `--model-cmd`, `--agent`, `--redact` and the rest
+still live — the window deliberately offers no controls for them.
+
+```sh
+cd crates/dpi-gui
+cargo run --release -- --model-cmd 'sh scripts/local-model.sh'
+```
+
+The window is its own workspace (the root manifest `exclude`s it), so it needs
+Rust 1.95 — the floor its framework declares — and its lockfile and target
+directory stay out of this repository. Linux on x86-64 only, enforced at
+compile time, drawing through X11 or Wayland: no webview, no browser, no
+network code.
 
 ## Fault injection
 
@@ -241,6 +267,7 @@ crates/dpi-core     pure model, confidence rules, redaction, detectors
 crates/dpi-sources  netlink transport; routes, rules, WireGuard, Varlink, resolved
 crates/dpi-agent    the socket-activated agent and its client
 crates/dpi-cli      the `dpi` binary and terminal rendering
+crates/dpi-gui      the window over one check document (own workspace; Linux, x86-64)
 packaging/systemd   dpi-agent.socket and dpi-agent.service
 scripts             toolchain bootstrap and the netem test rig
 ```
