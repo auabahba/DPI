@@ -60,7 +60,15 @@ missing, builds the release binaries, creates the `dpi` system user and group,
 installs `dpi` and `dpi-agent` under `/usr/local/bin`, and installs, enables and
 starts `dpi-agent.socket`. It is idempotent, so re-running it after a `git pull`
 rebuilds and reinstalls in place, and it calls sudo itself: run it as your own
-user, not as root. The same steps by hand, as root:
+user, not as root.
+
+`--with-window` adds the window as an optional last step: `crates/dpi-gui` is
+built, its binary installed under `/usr/local/bin` and its desktop entry put in
+`/usr/share/applications`. The window needs Rust 1.95, so on an older `rustc`
+that step is skipped with a note and everything else is installed as usual —
+the collectors' 1.75 build is untouched either way.
+
+The same steps by hand, as root:
 
 ```sh
 cargo build --release
@@ -231,11 +239,9 @@ still live — the window deliberately offers no controls for them.
 cd crates/dpi-gui
 cargo run --release -- --model-cmd 'sh scripts/local-model.sh'
 
-# or install it and start it from the desktop entry
-cargo build --release
-sudo install -m755 target/release/dpi-gui /usr/local/bin/dpi-gui
-sudo install -m644 ../../packaging/desktop/dpi-gui.desktop /usr/share/applications/
-sudo update-desktop-database /usr/share/applications
+# or install it with the rest of the tool, and start it from the desktop menu
+cd ../..
+bash scripts/install.sh --with-window
 ```
 
 The window is its own workspace (the root manifest `exclude`s it), so it needs
