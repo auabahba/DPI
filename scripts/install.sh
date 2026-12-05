@@ -9,6 +9,12 @@
 # `dpi-agent` under /usr/local/bin, and install, enable and start the
 # socket-activated agent unit.
 #
+# `--with-window` adds an optional last step: build `crates/dpi-gui` and install
+# its binary and desktop entry. The window is its own workspace and needs Rust
+# 1.95, so on an older rustc that step is skipped with a note and nothing else
+# changes: the collectors still build on 1.75, and the CLI install is the same
+# with or without the flag.
+#
 # Run it as your ordinary user: it calls sudo itself, and building as root
 # would leave root-owned files in target/. It refuses to run as root for that
 # reason.
@@ -25,8 +31,13 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # DPI_PREFIX moves the binaries somewhere else than /usr/local, for trying the
 # script out without touching the system install.
 prefix=${DPI_PREFIX:-/usr/local}
+# DPI_DESKTOP_DIR moves the window's launcher entry, for the same reason.
+desktop_dir=${DPI_DESKTOP_DIR:-/usr/share/applications}
 unit_dir=/etc/systemd/system
 relogin=no
+# Filled in by the window step: installed, skipped, or left as no.
+window=no
+with_window=no
 
 step() {
   echo
@@ -37,6 +48,32 @@ die() {
   echo "install: $*" >&2
   exit 1
 }
+
+usage() {
+  cat <<'USAGE'
+usage: bash scripts/install.sh [--with-window]
+
+  --with-window   also build and install the window (crates/dpi-gui) and its
+                  desktop entry. The window needs Rust 1.95 or newer; on an
+                  older rustc the step is skipped with a note and everything
+                  else is still installed.
+  -h, --help      print this text
+USAGE
+}
+
+for argument in "$@"; do
+  case "$argument" in
+    --with-window) with_window=yes ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *)
+      usage >&2
+      die "unknown argument: $argument"
+      ;;
+  esac
+done
 
 # True when version $1 is at least version $2, compared numerically field by
 # field so 1.75.0 >= 1.75 and 1.100 >= 1.75 both hold.
@@ -159,9 +196,43 @@ else
   echo "  dpi-agent --socket /run/dpi/agent.sock"
 fi
 
+window_floor=1.95
+if [ "$with_window" = yes ]; then
+  step "building the window"
+  window_dir=$root/crates/dpi-gui
+  [ -d "$window_dir" ] || die "no $window_dir in this checkout"
+  declared=$(sed -n 's/^rust-version *= *"\(.*\)"/\1/p' "$window_dir/Cargo.toml")
+  window_floor=${declared:-1.95}
+  if ! command -v rustc >/dev/null 2>&1; then
+    echo "no rustc on PATH, so the window cannot be built"
+    window=skipped
+  elif ! version_ge "$(rustc --version | awk '{print $2}')" "$window_floor"; then
+    echo "rustc $(rustc --version | awk '{print $2}') is older than the $window_floor the window needs"
+    window=skipped
+  else
+    (cd "$window_dir" && cargo build --release)
+    sudo install -m755 "$window_dir/target/release/dpi-gui" "$prefix/bin/dpi-gui"
+    sudo install -d -m755 "$desktop_dir"
+    sudo install -m644 "$root/packaging/desktop/dpi-gui.desktop" "$desktop_dir/"
+    if command -v update-desktop-database >/dev/null 2>&1; then
+      sudo update-desktop-database "$desktop_dir"
+    fi
+    window=installed
+  fi
+  if [ "$window" = skipped ]; then
+    echo "the CLI and the agent are installed; to add the window later:"
+    echo "  rustup update stable && bash scripts/install.sh --with-window"
+  fi
+fi
+
 step "done"
 echo "dpi:       $prefix/bin/dpi"
 echo "dpi-agent: $prefix/bin/dpi-agent"
+case "$window" in
+  installed) echo "dpi-gui:   $prefix/bin/dpi-gui (also in the desktop menu)" ;;
+  skipped) echo "dpi-gui:   skipped, rustc is older than $window_floor" ;;
+  *) echo "dpi-gui:   not installed (pass --with-window)" ;;
+esac
 if [ "$relogin" = yes ]; then
   echo
   echo "added $user to group dpi: log out and back in (or run: newgrp dpi)"
