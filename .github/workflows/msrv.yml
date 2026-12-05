@@ -1,0 +1,35 @@
+name: msrv
+
+# The README promises Rust 1.75 or newer, but the release workflow builds on
+# stable, so that promise was never executed. This runs the floor on every push
+# to main and every pull request, and deliberately not on tags: a release keeps
+# its single toolchain rather than downloading a second one.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  rust-1.75:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # The same toolchain a user on the floor would have. The workspace's
+      # rust-version says 1.75 and the window is excluded, so nothing here
+      # reaches the one crate that needs 1.95.
+      - name: Install Rust 1.75
+        run: |
+          rustup toolchain install 1.75.0 --profile minimal --no-self-update
+          rustup default 1.75.0
+          rustc --version
+          cargo --version
+
+      - name: Build the collectors
+        run: cargo build --locked
+
+      - name: Run the collectors' tests
+        run: cargo test --locked
