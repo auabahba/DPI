@@ -68,6 +68,24 @@ built, its binary installed under `/usr/local/bin` and its desktop entry put in
 that step is skipped with a note and everything else is installed as usual —
 the collectors' 1.75 build is untouched either way.
 
+### From a release
+
+Pushing a tag builds three binaries and attaches them to that tag's release
+(`.github/workflows/release.yml`), so nothing on the machine needs Rust — the
+window included:
+
+```sh
+sudo install -m755 dpi dpi-agent dpi-gui /usr/local/bin/
+sudo install -m644 dpi-gui.desktop /usr/share/applications/
+sudo update-desktop-database /usr/share/applications
+```
+
+The assets are built on Ubuntu 24.04 and link only glibc, `libm` and
+`libgcc_s`: they want glibc 2.39 or newer, so Ubuntu 24.04, Fedora 40, Debian 13
+and later. An older distribution should build from source with
+`scripts/install.sh` instead. The agent's units are not attached to a release;
+take them from `packaging/systemd`.
+
 The same steps by hand, as root:
 
 ```sh
