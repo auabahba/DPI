@@ -60,3 +60,69 @@ jobs:
       # workspace's `cargo test`.
       - name: Run the window's tests
         run: cargo test --manifest-path crates/dpi-gui/Cargo.toml
+
+  # The unit tests never paint a pixel: egui's layout, the GL context and the
+  # render pass only run when a window is actually shown, and no job above ever
+  # shows one. This job does, under Xvfb, then captures the root window and
+  # refuses a frame with almost no colours in it, so a crash, a failed GL
+  # context or an all-background paint fails here rather than passing quietly.
+  #
+  # Xvfb is a virtual display drawing into memory with Mesa's software GL: no
+  # GPU, no window manager, no desktop session. Kept off the tag path with the
+  # rest of this file, because a release should not wait for a virtual display
+  # to start and install.
+  window-renders:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust 1.95
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --no-self-update
+          rustup default 1.95.0
+          rustc --version
+          cargo --version
+
+      # Only the tail is kept: a 299-crate build buries the captured frame
+      # that this job exists to show, and a failure is still the last thing
+      # printed. pipefail keeps cargo's status through the pipe.
+      - name: Build the window
+        run: |
+          set -o pipefail
+          cargo build --release --manifest-path crates/dpi-gui/Cargo.toml 2>&1 | tail -20
+
+      # `xvfb-run` wants xauth for its cookie, `xwd` comes from x11-apps, and
+      # libgl1-mesa-dri is the software renderer the GL context falls back to.
+      - name: Install a virtual display and the capture tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            xvfb xauth x11-apps imagemagick libgl1-mesa-dri > /dev/null
+
+      - name: Draw the window once and inspect the frame
+        run: |
+          set -euo pipefail
+          mkdir -p frame
+          xvfb-run -a --server-args="-screen 0 1280x800x24" sh -c '
+            set -eu
+            LIBGL_ALWAYS_SOFTWARE=1 ./target/release/dpi-gui > frame/gui.log 2>&1 &
+            gui=$!
+            sleep 10
+            if ! kill -0 "$gui" 2>/dev/null; then
+              echo "dpi-gui exited after ten seconds: the window never stood up"
+              cat frame/gui.log
+              exit 1
+            fi
+            xwd -root -silent > frame/root.xwd
+            kill "$gui" 2>/dev/null || true
+            wait "$gui" 2>/dev/null || true
+          '
+          echo "--- dpi-gui output ---"
+          cat frame/gui.log
+          convert frame/root.xwd frame/root.png
+          convert frame/root.png -format 'frame: %wx%h, %k distinct colours, mean %[fx:mean*255], stddev %[fx:standard_deviation*255]\n' info:
+          colours=$(convert frame/root.png -format '%k' info:)
+          if [ "$colours" -lt 20 ]; then
+            echo "only $colours colours in the frame: nothing was drawn"
+            exit 1
+          fi
