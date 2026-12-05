@@ -6,3 +6,6 @@
 # the collectors' repository.
 crates/dpi-gui/target
 crates/dpi-gui/Cargo.lock
+
+# Release assets, staged by .github/workflows/release.yml before upload.
+/dist
