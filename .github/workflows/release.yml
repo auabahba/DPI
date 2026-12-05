@@ -41,6 +41,13 @@ jobs:
       - name: Build the window
         run: cargo build --release --manifest-path crates/dpi-gui/Cargo.toml
 
+      # A red window test has to stop a tag the same way a red collector test
+      # does, and the workspace's `cargo test` cannot see this crate. The
+      # tests parse a document and run a stand-in `dpi` script, so no display
+      # is needed and nothing is drawn here.
+      - name: Run the window's tests
+        run: cargo test --manifest-path crates/dpi-gui/Cargo.toml
+
       # Everything the units refer to is in the release, so the four staged
       # files plus the units and the checksum are a complete install.
       - name: Collect the assets
