@@ -102,10 +102,14 @@ jobs:
       - name: Draw the window once and inspect the frame
         run: |
           set -euo pipefail
+          # The window is its own workspace, so its binary lands under its own
+          # target directory rather than the root one.
+          window=crates/dpi-gui/target/release/dpi-gui
+          test -x "$window" || { echo "$window was not built"; exit 1; }
           mkdir -p frame
           xvfb-run -a --server-args="-screen 0 1280x800x24" sh -c '
             set -eu
-            LIBGL_ALWAYS_SOFTWARE=1 ./target/release/dpi-gui > frame/gui.log 2>&1 &
+            LIBGL_ALWAYS_SOFTWARE=1 "$1" > frame/gui.log 2>&1 &
             gui=$!
             sleep 10
             if ! kill -0 "$gui" 2>/dev/null; then
@@ -116,7 +120,7 @@ jobs:
             xwd -root -silent > frame/root.xwd
             kill "$gui" 2>/dev/null || true
             wait "$gui" 2>/dev/null || true
-          '
+          ' dpi-gui "$window"
           echo "--- dpi-gui output ---"
           cat frame/gui.log
           convert frame/root.xwd frame/root.png
