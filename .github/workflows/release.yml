@@ -41,6 +41,8 @@ jobs:
       - name: Build the window
         run: cargo build --release --manifest-path crates/dpi-gui/Cargo.toml
 
+      # Everything the units refer to is in the release, so the four staged
+      # files plus the units and the checksum are a complete install.
       - name: Collect the assets
         run: |
           set -eu
@@ -49,7 +51,8 @@ jobs:
           install -m755 target/release/dpi-agent dist/dpi-agent
           install -m755 crates/dpi-gui/target/release/dpi-gui dist/dpi-gui
           install -m644 packaging/desktop/dpi-gui.desktop dist/dpi-gui.desktop
-          ( cd dist && sha256sum dpi dpi-agent dpi-gui dpi-gui.desktop > SHA256SUMS )
+          install -m644 packaging/systemd/dpi-agent.socket packaging/systemd/dpi-agent.service dist/
+          ( cd dist && sha256sum dpi dpi-agent dpi-gui dpi-gui.desktop dpi-agent.socket dpi-agent.service > SHA256SUMS )
           ls -l dist
 
       - name: Attach them to the release for this tag
@@ -61,24 +64,30 @@ jobs:
           notes=$(cat <<EOF
           Linux x86-64 builds of \`dpi\`, \`dpi-agent\` and \`dpi-gui\`, from ${GITHUB_SHA}.
 
-          The window comes with its launcher entry, so no Rust 1.95 is needed here:
+          Everything a machine needs is in these assets, so no checkout is
+          required: the three binaries, the window's launcher entry, and the
+          agent's socket and service units.
 
           \`\`\`sh
           sudo install -m755 dpi dpi-agent dpi-gui /usr/local/bin/
           sudo install -m644 dpi-gui.desktop /usr/share/applications/
+          sudo install -m644 dpi-agent.socket dpi-agent.service /etc/systemd/system/
+
+          sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin dpi
+          sudo usermod -aG dpi "\$USER"        # so your user may open the socket
+          sudo systemctl daemon-reload
+          sudo systemctl enable --now dpi-agent.socket
           sudo update-desktop-database /usr/share/applications
           \`\`\`
 
+          Skip the \`useradd\` if the \`dpi\` user already exists.
+
           \`SHA256SUMS\` is attached beside them: download it into the same
-          directory and check the four files before installing them.
+          directory and check the six files before installing them.
 
           \`\`\`sh
           sha256sum -c SHA256SUMS
           \`\`\`
-
-          The agent's systemd units are not in these assets; take them from the
-          checkout (\`packaging/systemd\`) or run \`scripts/install.sh\`, which
-          installs everything from source.
           EOF
           )
           if gh release view "$tag" >/dev/null 2>&1; then

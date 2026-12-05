@@ -70,29 +70,39 @@ the collectors' 1.75 build is untouched either way.
 
 ### From a release
 
-Pushing a tag builds three binaries and attaches them to that tag's release
-(`.github/workflows/release.yml`), so nothing on the machine needs Rust — the
-window included:
+Pushing a tag builds three binaries and attaches them, with the window's
+launcher entry and the agent's two systemd units, to that tag's release
+(`.github/workflows/release.yml`), so nothing on the machine needs Rust or the
+checkout — the window included:
 
 ```sh
 sudo install -m755 dpi dpi-agent dpi-gui /usr/local/bin/
 sudo install -m644 dpi-gui.desktop /usr/share/applications/
+sudo install -m644 dpi-agent.socket dpi-agent.service /etc/systemd/system/
+
+sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin dpi
+sudo usermod -aG dpi "$USER"          # so your user may open the socket
+sudo systemctl daemon-reload
+sudo systemctl enable --now dpi-agent.socket
 sudo update-desktop-database /usr/share/applications
 ```
 
+That is the same order `scripts/install.sh` uses; skip the `useradd` when the
+`dpi` user already exists. The socket is then at `/run/dpi/agent.sock`, mode
+`0660`, group `dpi`, and `dpi check` picks it up on its own.
+
 A `SHA256SUMS` file is attached too. Put it beside the downloads and run
-`sha256sum -c SHA256SUMS`, which covers the three binaries and the launcher
-entry:
+`sha256sum -c SHA256SUMS`, which covers the three binaries, the launcher entry
+and the two units:
 
 ```sh
-sha256sum -c SHA256SUMS        # dpi: OK, dpi-agent: OK, dpi-gui: OK, dpi-gui.desktop: OK
+sha256sum -c SHA256SUMS        # six OKs
 ```
 
 The assets are built on Ubuntu 24.04 and link only glibc, `libm` and
 `libgcc_s`: they want glibc 2.39 or newer, so Ubuntu 24.04, Fedora 40, Debian 13
 and later. An older distribution should build from source with
-`scripts/install.sh` instead. The agent's units are not attached to a release;
-take them from `packaging/systemd`.
+`scripts/install.sh` instead.
 
 The same steps by hand, as root:
 
