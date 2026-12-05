@@ -151,6 +151,18 @@ exec unshare -rn bash -euo pipefail -c '
   contains "$checked" "\"H3\": CHECK H3: wg show" "the refused check is echoed with its CHECK prefix"
 
   echo
+  echo "scenario 6: a CHECK line in the first reply, with no hypothesis above it"
+  # The only line of the first reply is a bare CHECK, so there is no accepted
+  # hypothesis for it to attach to and it must be refused. The refusal has to
+  # echo the whole line, prefix included, rather than the bare command: this
+  # site is reached from the first call, which no earlier scenario exercises.
+  # No second call is made, since no hypothesis survived the first.
+  bare=$("$bin" check --model-cmd "printf \"CHECK: ip neigh show\n\"")
+  echo "$bare"
+  contains "$bare" "inferred · the local model returned no usable hypothesis" "a first reply with only a CHECK line yields no hypothesis"
+  contains "$bare" "CHECK line without an accepted hypothesis above it: CHECK: ip neigh show" "the first-reply check is refused and echoed with its CHECK prefix"
+
+  echo
   echo "rig: $passed passed, $failed failed"
   [ "$failed" -eq 0 ]
 ' rig "$bin" "$agent_bin"
