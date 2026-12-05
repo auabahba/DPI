@@ -218,20 +218,22 @@ impl Reply {
 
     /// Attaches a `CHECK:` line to the hypothesis it follows, or refuses it.
     /// A check is refused whole rather than shortened: half a command cannot
-    /// be run.
-    fn attach_check(&mut self, target: Option<usize>, rest: &str) {
+    /// be run. A refusal echoes the whole line, prefix included, so a check
+    /// that never attached still reads as the line the model sent rather than
+    /// as a stray command.
+    fn attach_check(&mut self, target: Option<usize>, check: &str, line: &str) {
         let Some(index) = target else {
-            self.reject(RejectionReason::CheckWithoutHypothesis, rest);
+            self.reject(RejectionReason::CheckWithoutHypothesis, line);
             return;
         };
-        if rest.is_empty() {
-            self.reject(RejectionReason::EmptyCheck, rest);
-        } else if rest.chars().count() > MAX_CHECK_CHARS {
-            self.reject(RejectionReason::CheckTooLong, rest);
+        if check.is_empty() {
+            self.reject(RejectionReason::EmptyCheck, line);
+        } else if check.chars().count() > MAX_CHECK_CHARS {
+            self.reject(RejectionReason::CheckTooLong, line);
         } else if self.hypotheses[index].check.is_some() {
-            self.reject(RejectionReason::CheckAlreadyGiven, rest);
+            self.reject(RejectionReason::CheckAlreadyGiven, line);
         } else {
-            self.hypotheses[index].check = Some(normalise(rest, MAX_CHECK_CHARS));
+            self.hypotheses[index].check = Some(normalise(check, MAX_CHECK_CHARS));
         }
     }
 }
@@ -252,7 +254,7 @@ pub fn parse_reply(reply: &str, pack: &EvidencePack) -> Reply {
     for raw in reply.lines() {
         let line = raw.trim();
         if let Some(rest) = line.strip_prefix(CHECK_PREFIX) {
-            parsed.attach_check(last_accepted, rest.trim());
+            parsed.attach_check(last_accepted, rest.trim(), line);
             continue;
         }
         let Some(rest) = line.strip_prefix(PREFIX) else {
@@ -327,8 +329,10 @@ impl Checks {
 /// Parses the answer to the check prompt: `CHECK H1: ss -tn`, matched to the
 /// hypothesis number rather than to position, so a model that skips one still
 /// lands the others. Unknown, repeated, empty and oversized checks are refused
-/// and echoed unchanged, `CHECK ` prefix included, so the report shows the line
-/// the model actually sent; a hypothesis with no line simply has no check.
+/// and echoed as the model sent them: trimmed, `CHECK ` prefix included, and
+/// shortened only to fit the rejection limit, so the report shows the line the
+/// model actually sent rather than a bare command. A hypothesis with no line
+/// simply has no check.
 pub fn parse_checks(reply: &str, hypotheses: usize) -> Checks {
     let mut parsed = Checks {
         checks: vec![None; hypotheses],

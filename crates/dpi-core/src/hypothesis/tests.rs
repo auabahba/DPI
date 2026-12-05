@@ -269,15 +269,6 @@ fn the_check_reply_is_matched_by_number_and_refused_when_impossible() {
         .iter()
         .any(|reason| reason.starts_with("empty CHECK line")));
 
-    let echoed: Vec<&str> = parsed
-        .rejections
-        .iter()
-        .map(|rejection| rejection.line())
-        .collect();
-    assert!(echoed.contains(&"CHECK H4: wg show"), "echoed {echoed:?}");
-    assert!(echoed.contains(&"CHECK X: ip route"), "echoed {echoed:?}");
-    assert!(echoed.contains(&"CHECK H2: ss -tn"), "echoed {echoed:?}");
-
     let long = parse_checks(
         &format!("CHECK H1: {}", "x".repeat(MAX_CHECK_CHARS + 1)),
         1,
@@ -298,4 +289,110 @@ fn text_is_collapsed_and_shortened() {
     let text = reply.hypotheses()[0].text();
     assert!(text.starts_with("spaced out"));
     assert_eq!(text.chars().count(), MAX_TEXT_CHARS);
+}
+
+#[test]
+fn every_refused_check_echoes_the_line_the_model_sent() {
+    // Both calls refuse a CHECK line for the same reasons, and every refusal
+    // repeats the whole line, prefix included, so the report shows what the
+    // model wrote instead of a bare command. Only the echo limit may shorten
+    // it, and even then the prefix is what survives.
+    let shortened = |prefix: &str| -> String {
+        format!(
+            "{prefix}{}…",
+            "x".repeat(MAX_REJECTION_CHARS - prefix.chars().count() - 1)
+        )
+    };
+    let too_long = |prefix: &str| -> String {
+        format!("{prefix}{}", "x".repeat(MAX_CHECK_CHARS + 1))
+    };
+
+    // (second call?, reply, reason prefix, echoed line)
+    let cases: [(bool, String, &str, String); 10] = [
+        // The first reply attaches a `CHECK:` line to the hypothesis above it.
+        (
+            false,
+            "CHECK: ip neigh show".to_owned(),
+            "CHECK line without an accepted hypothesis",
+            "CHECK: ip neigh show".to_owned(),
+        ),
+        (
+            false,
+            "HYPOTHESIS: x [evidence: E1]\nCHECK:   ".to_owned(),
+            "empty CHECK line",
+            "CHECK:".to_owned(),
+        ),
+        (
+            false,
+            format!("HYPOTHESIS: x [evidence: E1]\n{}", too_long("CHECK: ")),
+            "CHECK longer than",
+            shortened("CHECK: "),
+        ),
+        (
+            false,
+            "HYPOTHESIS: x [evidence: E1]\nCHECK: ip neigh show\nCHECK: ss -tn".to_owned(),
+            "second CHECK line",
+            "CHECK: ss -tn".to_owned(),
+        ),
+        // The check reply numbers each line, so it has two more ways to fail.
+        (
+            true,
+            "CHECK H1 ip neigh show".to_owned(),
+            "malformed CHECK label",
+            "CHECK H1 ip neigh show".to_owned(),
+        ),
+        (
+            true,
+            "CHECK X: ip route".to_owned(),
+            "malformed CHECK label",
+            "CHECK X: ip route".to_owned(),
+        ),
+        (
+            true,
+            "CHECK H4: wg show".to_owned(),
+            "CHECK for an unknown hypothesis",
+            "CHECK H4: wg show".to_owned(),
+        ),
+        (
+            true,
+            "CHECK H1:".to_owned(),
+            "empty CHECK line",
+            "CHECK H1:".to_owned(),
+        ),
+        (
+            true,
+            too_long("CHECK H1: "),
+            "CHECK longer than",
+            shortened("CHECK H1: "),
+        ),
+        (
+            true,
+            "CHECK H1: ip neigh show\nCHECK H1: ss -tn".to_owned(),
+            "second CHECK line",
+            "CHECK H1: ss -tn".to_owned(),
+        ),
+    ];
+
+    for (second_call, reply, reason, echoed) in cases {
+        let refusals: Vec<(String, String)> = if second_call {
+            parse_checks(&reply, 2)
+                .rejections
+                .iter()
+                .map(|rejection| (rejection.reason().to_string(), rejection.line().to_owned()))
+                .collect()
+        } else {
+            parse(&reply)
+                .rejections()
+                .iter()
+                .map(|rejection| (rejection.reason().to_string(), rejection.line().to_owned()))
+                .collect()
+        };
+        assert_eq!(refusals.len(), 1, "one refusal expected in {reply:?}");
+        assert!(
+            refusals[0].0.starts_with(reason),
+            "expected {reason:?} in {reply:?}, got {:?}",
+            refusals[0].0
+        );
+        assert_eq!(refusals[0].1, echoed, "echoed line in {reply:?}");
+    }
 }
