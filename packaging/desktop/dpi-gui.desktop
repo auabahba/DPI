@@ -1,0 +1,26 @@
+# Desktop entry for the window (`crates/dpi-gui`, which is its own workspace).
+#
+# Install it after building the window, which needs Rust 1.95:
+#
+#   cd crates/dpi-gui && cargo build --release
+#   sudo install -m755 target/release/dpi-gui /usr/local/bin/dpi-gui
+#   sudo install -m644 packaging/desktop/dpi-gui.desktop /usr/share/applications/
+#   sudo update-desktop-database /usr/share/applications
+#
+# `Exec` expects `dpi-gui` on PATH, and the window finds the `dpi` binary beside
+# itself (or through `$DPI_BIN`, or on PATH). No icon ships with the window, so
+# the entry takes the theme default rather than pointing at a file that is not
+# there.
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=DPI Inspector
+GenericName=Network diagnostics
+Comment=See why a connection fails, from state the kernel already keeps
+Documentation=https://github.com/auabahba/DPI
+Exec=dpi-gui
+TryExec=dpi-gui
+Terminal=false
+Categories=System;Monitor;Network;
+Keywords=network;diagnostics;wireguard;dns;socket;route;
+StartupNotify=true
