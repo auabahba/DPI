@@ -21,8 +21,10 @@ use crate::evidence::{normalise, EvidenceId, EvidencePack};
 /// The prefix the prompt asks for; prose around it is ignored.
 pub const PREFIX: &str = "HYPOTHESIS:";
 
-/// The prefix of the line that carries a hypothesis' next check.
-pub const CHECK_PREFIX: &str = "CHECK:";
+/// The word every check line starts with. The first reply writes `CHECK: cmd`
+/// and the second `CHECK H<n>: cmd`, so what follows the word is each
+/// parser's own separator and this constant carries only the shared word.
+pub const CHECK_PREFIX: &str = "CHECK";
 
 /// Most hypotheses one reply may contribute.
 pub const MAX_HYPOTHESES: usize = 8;
@@ -159,6 +161,20 @@ impl fmt::Display for Rejection {
     }
 }
 
+/// Records refused lines with the one set of echo rules, so the first reply
+/// and the check answer cannot drift apart in how they show what the model
+/// sent. Both keep their refusals in a [`Rejection`] list.
+trait Refusals {
+    fn refusals(&mut self) -> &mut Vec<Rejection>;
+
+    fn reject(&mut self, reason: RejectionReason, line: &str) {
+        self.refusals().push(Rejection {
+            reason,
+            line: normalise(line, MAX_REJECTION_CHARS),
+        });
+    }
+}
+
 /// A parsed model reply: the hypotheses it earned, the exact duplicates it
 /// collapsed, and the lines it lost.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -209,13 +225,6 @@ impl Reply {
         self.rejections.extend(checks.rejections);
     }
 
-    fn reject(&mut self, reason: RejectionReason, line: &str) {
-        self.rejections.push(Rejection {
-            reason,
-            line: normalise(line, MAX_REJECTION_CHARS),
-        });
-    }
-
     /// Attaches a `CHECK:` line to the hypothesis it follows, or refuses it.
     /// A check is refused whole rather than shortened: half a command cannot
     /// be run. A refusal echoes the whole line, prefix included, so a check
@@ -238,6 +247,12 @@ impl Reply {
     }
 }
 
+impl Refusals for Reply {
+    fn refusals(&mut self) -> &mut Vec<Rejection> {
+        &mut self.rejections
+    }
+}
+
 /// Parses a model reply against the pack it was given.
 ///
 /// Lines without [`PREFIX`] or [`CHECK_PREFIX`] are prose and are ignored; a
@@ -253,7 +268,10 @@ pub fn parse_reply(reply: &str, pack: &EvidencePack) -> Reply {
     let mut last_accepted: Option<usize> = None;
     for raw in reply.lines() {
         let line = raw.trim();
-        if let Some(rest) = line.strip_prefix(CHECK_PREFIX) {
+        let check = line
+            .strip_prefix(CHECK_PREFIX)
+            .and_then(|rest| rest.strip_prefix(':'));
+        if let Some(rest) = check {
             parsed.attach_check(last_accepted, rest.trim(), line);
             continue;
         }
@@ -317,12 +335,9 @@ pub struct Checks {
     rejections: Vec<Rejection>,
 }
 
-impl Checks {
-    fn reject(&mut self, reason: RejectionReason, line: &str) {
-        self.rejections.push(Rejection {
-            reason,
-            line: normalise(line, MAX_REJECTION_CHARS),
-        });
+impl Refusals for Checks {
+    fn refusals(&mut self) -> &mut Vec<Rejection> {
+        &mut self.rejections
     }
 }
 
@@ -340,7 +355,10 @@ pub fn parse_checks(reply: &str, hypotheses: usize) -> Checks {
     };
     for raw in reply.lines() {
         let line = raw.trim();
-        let Some(rest) = line.strip_prefix("CHECK ") else {
+        let Some(rest) = line
+            .strip_prefix(CHECK_PREFIX)
+            .and_then(|rest| rest.strip_prefix(' '))
+        else {
             continue;
         };
         let Some((label, command)) = rest.split_once(':') else {
