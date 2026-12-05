@@ -31,6 +31,11 @@ jobs:
       - name: Build the collectors
         run: cargo build --release --locked
 
+      # A tag publishes binaries, so the suite runs first: a red test means a
+      # red run and no assets, rather than a release nobody checked.
+      - name: Run the collectors' tests
+        run: cargo test --locked
+
       # The window is its own workspace and commits no lockfile (the framework
       # tree is pinned by version, not by hash), so this resolves a fresh one.
       - name: Build the window
@@ -44,6 +49,7 @@ jobs:
           install -m755 target/release/dpi-agent dist/dpi-agent
           install -m755 crates/dpi-gui/target/release/dpi-gui dist/dpi-gui
           install -m644 packaging/desktop/dpi-gui.desktop dist/dpi-gui.desktop
+          ( cd dist && sha256sum dpi dpi-agent dpi-gui dpi-gui.desktop > SHA256SUMS )
           ls -l dist
 
       - name: Attach them to the release for this tag
@@ -61,6 +67,13 @@ jobs:
           sudo install -m755 dpi dpi-agent dpi-gui /usr/local/bin/
           sudo install -m644 dpi-gui.desktop /usr/share/applications/
           sudo update-desktop-database /usr/share/applications
+          \`\`\`
+
+          \`SHA256SUMS\` is attached beside them: download it into the same
+          directory and check the four files before installing them.
+
+          \`\`\`sh
+          sha256sum -c SHA256SUMS
           \`\`\`
 
           The agent's systemd units are not in these assets; take them from the

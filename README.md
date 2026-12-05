@@ -80,6 +80,14 @@ sudo install -m644 dpi-gui.desktop /usr/share/applications/
 sudo update-desktop-database /usr/share/applications
 ```
 
+A `SHA256SUMS` file is attached too. Put it beside the downloads and run
+`sha256sum -c SHA256SUMS`, which covers the three binaries and the launcher
+entry:
+
+```sh
+sha256sum -c SHA256SUMS        # dpi: OK, dpi-agent: OK, dpi-gui: OK, dpi-gui.desktop: OK
+```
+
 The assets are built on Ubuntu 24.04 and link only glibc, `libm` and
 `libgcc_s`: they want glibc 2.39 or newer, so Ubuntu 24.04, Fedora 40, Debian 13
 and later. An older distribution should build from source with
