@@ -52,8 +52,24 @@ jobs:
           install -m755 crates/dpi-gui/target/release/dpi-gui dist/dpi-gui
           install -m644 packaging/desktop/dpi-gui.desktop dist/dpi-gui.desktop
           install -m644 packaging/systemd/dpi-agent.socket packaging/systemd/dpi-agent.service dist/
-          ( cd dist && sha256sum dpi dpi-agent dpi-gui dpi-gui.desktop dpi-agent.socket dpi-agent.service > SHA256SUMS )
+          # Whatever is staged gets summed, so a new asset cannot ship
+          # unchecked because someone forgot to extend a list here.
+          ( cd dist && rm -f SHA256SUMS && sha256sum -- * > SHA256SUMS )
           ls -l dist
+          cat dist/SHA256SUMS
+
+      # The staged units are checked with the systemd that will load them.
+      # verify counts a missing ExecStart binary or an unknown User= as an
+      # error, so the files are installed into this throwaway runner first.
+      - name: Check that systemd accepts the units
+        run: |
+          set -eu
+          sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin dpi
+          sudo install -D -m755 dist/dpi-agent /usr/local/bin/dpi-agent
+          sudo install -D -m644 dist/dpi-agent.socket /etc/systemd/system/dpi-agent.socket
+          sudo install -D -m644 dist/dpi-agent.service /etc/systemd/system/dpi-agent.service
+          systemd-analyze --version
+          sudo systemd-analyze verify dpi-agent.socket dpi-agent.service
 
       - name: Attach them to the release for this tag
         env:
